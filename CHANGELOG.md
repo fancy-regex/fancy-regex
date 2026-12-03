@@ -8,6 +8,11 @@ with the exception that 0.x versions can break between minor versions.
 
 ## [Unreleased]
 ### Added
+### Changed
+### Fixed
+
+## [0.21.0] - 2026-12-03
+### Added
 - Add a `RegexOptionsBuilder::backref_fold` / `RegexBuilder::backref_fold` option to set the function used to compare a case-insensitive backreference with the captured text, instead of Unicode simple case folding. This makes it possible to emulate engines like Python's `re`, which compares the lowercase of each character.
 ### Changed
 - Extends the `CharClassMatcher` idea to sequences to reduce compile times (#290)
@@ -360,7 +365,8 @@ If you previously stored i.e. `Captures`, you would need to change the type to `
 ### Added
 - Initial release
 
-[Unreleased]: https://github.com/fancy-regex/fancy-regex/compare/0.20.2...HEAD
+[Unreleased]: https://github.com/fancy-regex/fancy-regex/compare/0.21.0...HEAD
+[0.21.0]: https://github.com/fancy-regex/fancy-regex/compare/0.20.2...0.21.0
 [0.20.2]: https://github.com/fancy-regex/fancy-regex/compare/0.20.1...0.20.2
 [0.20.1]: https://github.com/fancy-regex/fancy-regex/compare/0.20.0...0.20.1
 [0.20.0]: https://github.com/fancy-regex/fancy-regex/compare/0.19.2...0.20.0
