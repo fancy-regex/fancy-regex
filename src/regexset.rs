@@ -501,12 +501,12 @@ impl RegexSet {
             seen_pattern_indices.clear();
             {
                 let mut cache_guard = self.overlapping_cache_pool.get();
-                if let Err(e) = self.overlapping_dfa.try_which_overlapping_matches(
+                if let Err(error) = self.overlapping_dfa.try_which_overlapping_matches(
                     &mut cache_guard,
                     &overlapping_input,
                     &mut seen_pattern_indices,
                 ) {
-                    match e.kind() {
+                    match error.kind() {
                         MatchErrorKind::Quit { .. } | MatchErrorKind::GaveUp { .. } => {
                             // The DFA gave up (e.g. it encountered non-ASCII bytes while
                             // unicode word boundaries are enabled, which adds quit bytes
@@ -517,7 +517,7 @@ impl RegexSet {
                                 seen_pattern_indices.insert(PatternID::must(i));
                             }
                         }
-                        _ => panic!("unexpected overlapping DFA error: {:?}", e),
+                        _ => return Err(Error::RuntimeError(RuntimeError::InnerError(error))),
                     }
                 }
             } // release cache_guard back to pool before doing per-pattern matching
