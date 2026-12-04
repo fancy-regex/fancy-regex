@@ -657,7 +657,7 @@ impl<'a> Compiler<'a> {
         let hard_children = &info.children[prefix_end..suffix_begin];
         for (i, child) in hard_children.iter().enumerate() {
             let next = hard_children.get(i + 1);
-            if hard && next.is_some_and(|n| self.can_atomicize_repeat_before(child, n)) {
+            if hard && next.map_or(false, |n| self.can_atomicize_repeat_before(child, n)) {
                 self.b.add(Insn::BeginAtomic)?;
                 self.visit(child, false)?;
                 self.b.add(Insn::EndAtomic)?;
