@@ -2,6 +2,7 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use core::fmt;
 use regex_automata::meta::BuildError as RaBuildError;
+use regex_automata::MatchError as RaMatchError;
 
 /// Result type for this crate with specific error enum.
 pub type Result<T> = ::core::result::Result<T, Error>;
@@ -111,6 +112,8 @@ pub enum RuntimeError {
     /// Configure using
     /// [`RegexBuilder::backtrack_limit`](struct.RegexBuilder.html#method.backtrack_limit).
     BacktrackLimitExceeded,
+    /// Regex crate error
+    InnerError(RaMatchError),
 }
 
 #[cfg(feature = "std")]
@@ -202,6 +205,7 @@ impl fmt::Display for RuntimeError {
             RuntimeError::BacktrackLimitExceeded => {
                 write!(f, "Max limit for backtracking count exceeded")
             }
+            RuntimeError::InnerError(error) => write!(f, "Regex error: {}", error),
         }
     }
 }
