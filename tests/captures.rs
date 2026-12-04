@@ -183,6 +183,18 @@ fn backref_to_group_in_nested_repeat_sees_last_iteration() {
 }
 
 #[test]
+fn conditional_on_group_in_nested_repeat_sees_previous_iteration() {
+    // The first iteration of group 1 takes the `b` branch; later ones see it set and take `a`.
+    let captures = common::assert_captures(r"((?(1)a|b)+)+", "baab").unwrap();
+    assert_match(captures.get(0), "baa", 0, 3);
+    assert_match(captures.get(1), "aa", 1, 3);
+
+    let captures = common::assert_captures(r"((?(1)a|b)+)*c", "baac").unwrap();
+    assert_match(captures.get(0), "baac", 0, 4);
+    assert_match(captures.get(1), "aa", 1, 3);
+}
+
+#[test]
 fn backref_inside_own_group_reads_previous_capture() {
     let captures = common::assert_captures(r"(?:(\1|a)b){2}", "abab").unwrap();
     assert_match(captures.get(0), "abab", 0, 4);
