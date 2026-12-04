@@ -46,6 +46,8 @@ pub(crate) type NamedGroups = Map<String, Vec<usize>>;
 pub struct ExprTree {
     pub expr: Expr,
     pub backrefs: BitSet,
+    /// Capture groups observed by `(?(N)... )` conditionals.
+    pub condition_groups: BitSet,
     pub named_groups: NamedGroups,
     pub(crate) numeric_capture_group_references: bool,
     pub contains_subroutines: bool,
@@ -53,9 +55,10 @@ pub struct ExprTree {
     /// Total number of capture groups in the pattern, as counted by the resolver.
     /// Used by the analyzer to validate that backreferences refer to groups that exist.
     pub(crate) total_groups: usize,
-    /// The first backreference group number that exceeds `total_groups`, if any.
-    /// Such numbers are not inserted into `backrefs` (to avoid allocating memory proportional
-    /// to an arbitrarily large value); the analyzer reads this field instead to report the error.
+    /// The first capture group reference (backreference or conditional) that exceeds
+    /// `total_groups`, if any. Such numbers are not inserted into `backrefs`/`condition_groups`
+    /// to avoid allocating memory proportional to an arbitrarily large value; the analyzer reads
+    /// this field instead to report the error.
     pub(crate) out_of_range_backref: Option<usize>,
     /// Whether numbered groups were ignored (treated as non-capturing) during parsing
     pub(crate) numbered_groups_ignored: bool,
@@ -95,6 +98,7 @@ impl<'a> Parser<'a> {
             out_of_range_backref: None,
             curr_group: 0,
             backrefs: Default::default(),
+            condition_groups: Default::default(),
         };
         resolver.resolve_groups(&mut expr);
         resolver.total_groups = resolver.next_group_index - 1;
@@ -105,6 +109,7 @@ impl<'a> Parser<'a> {
         Ok(ExprTree {
             expr,
             backrefs: resolver.backrefs,
+            condition_groups: resolver.condition_groups,
             named_groups: resolver.named_groups,
             numeric_capture_group_references: p.numeric_capture_group_references,
             contains_subroutines: p.contains_subroutines,
@@ -1457,6 +1462,8 @@ impl<'a> Parser<'a> {
 struct Resolver {
     named_groups: NamedGroups,
     backrefs: BitSet,
+    /// Capture groups observed by `(?(N)... )` conditionals.
+    condition_groups: BitSet,
     /// Maps each named group's name to the byte offset of its opening `(` in the pattern.
     /// Used to enforce that named backrefs (`\k<name>`) cannot refer to groups that appear
     /// later in the pattern (forward references by name are not supported for backrefs,
@@ -1465,10 +1472,11 @@ struct Resolver {
     ignore_numbered_groups: bool,
     next_group_index: usize,
     /// Total number of capture groups in the pattern, set after the first resolution pass.
-    /// Used to guard `backrefs` BitSet insertions against unreasonably large group numbers.
+    /// Used to guard capture-observing group insertions against unreasonably large group numbers.
     total_groups: usize,
-    /// The first backreference group number that exceeds `total_groups`, if any. Such numbers
-    /// are not inserted into `backrefs` to avoid allocating memory proportional to the raw value.
+    /// The first capture group reference (backreference or conditional) that exceeds
+    /// `total_groups`, if any. Such numbers are not inserted into `backrefs`/`condition_groups`
+    /// to avoid allocating memory proportional to the raw value.
     out_of_range_backref: Option<usize>,
     /// The number of the most recently opened capture group, mirroring the old single-pass
     /// parser's `curr_group` counter. It is updated each time a `Group` node is entered
@@ -1643,6 +1651,11 @@ impl Resolver {
                     relative_recursion_level,
                 } => {
                     if let Some(resolved_group) = self.resolve_target(target, None) {
+                        if resolved_group > self.total_groups {
+                            self.out_of_range_backref.get_or_insert(resolved_group);
+                        } else {
+                            self.condition_groups.insert(resolved_group);
+                        }
                         *expr = Expr::BackrefExistsCondition {
                             group: resolved_group,
                             relative_recursion_level: *relative_recursion_level,
