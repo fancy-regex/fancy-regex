@@ -136,7 +136,7 @@ use crate::vm::OPTION_NOT_CONTINUED_FROM_PREVIOUS_MATCH;
 use crate::CompileError;
 use crate::Error;
 use crate::RegexOptions;
-use crate::{BytesMode, Captures, Regex, Result};
+use crate::{BytesMode, Captures, Regex, RegexImpl, Result, RuntimeError};
 
 type DfaCachePoolFactory = alloc::boxed::Box<
     dyn Fn() -> dfa::Cache + Send + Sync + core::panic::UnwindSafe + core::panic::RefUnwindSafe,
@@ -154,6 +154,9 @@ pub struct RegexSet {
     earliest_match_finder: RaRegex,
     overlapping_dfa: Arc<dfa::DFA>,
     overlapping_cache_pool: Arc<Pool<dfa::Cache, DfaCachePoolFactory>>,
+    /// Whether every member regex was built with the same syntax options as the overlapping DFA.
+    /// Only then is a DFA match of a fully delegated member exactly a match of that member.
+    members_share_dfa_syntax: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -306,7 +309,10 @@ impl RegexSet {
             overlapping_dfa_skip_cache_capacity_check: true,
             bytes_mode: options_builder.options.bytes_mode,
         };
-        Self::from_regexes(regexes, config)
+        let mut regex_set = Self::from_regexes(regexes, config)?;
+        regex_set.members_share_dfa_syntax = true;
+
+        Ok(regex_set)
     }
 
     /// Create a new RegexSet from pre-built `Arc<Regex>` instances.
@@ -447,6 +453,8 @@ impl RegexSet {
             earliest_match_finder,
             overlapping_dfa,
             overlapping_cache_pool,
+            // `regexes` may have been built with options that differ from `config` (e.g. Unicode disabled).
+            members_share_dfa_syntax: false,
         })
     }
 
@@ -493,12 +501,12 @@ impl RegexSet {
             seen_pattern_indices.clear();
             {
                 let mut cache_guard = self.overlapping_cache_pool.get();
-                if let Err(e) = self.overlapping_dfa.try_which_overlapping_matches(
+                if let Err(error) = self.overlapping_dfa.try_which_overlapping_matches(
                     &mut cache_guard,
                     &overlapping_input,
                     &mut seen_pattern_indices,
                 ) {
-                    match e.kind() {
+                    match error.kind() {
                         MatchErrorKind::Quit { .. } | MatchErrorKind::GaveUp { .. } => {
                             // The DFA gave up (e.g. it encountered non-ASCII bytes while
                             // unicode word boundaries are enabled, which adds quit bytes
@@ -509,7 +517,7 @@ impl RegexSet {
                                 seen_pattern_indices.insert(PatternID::must(i));
                             }
                         }
-                        _ => panic!("unexpected overlapping DFA error: {:?}", e),
+                        _ => return Err(Error::RuntimeError(RuntimeError::InnerError(error))),
                     }
                 }
             } // release cache_guard back to pool before doing per-pattern matching
@@ -548,6 +556,55 @@ impl RegexSet {
         Ok(None)
     }
 
+    /// Returns which patterns match anywhere in the haystack, like `regex::RegexSet::matches`.
+    ///
+    /// ```rust
+    /// use fancy_regex::RegexSet;
+    ///
+    /// # fn main() -> Result<(), fancy_regex::Error> {
+    /// let set = RegexSet::new(&[r"\d+", r"(?<=\$)\d+", r"(?<!foo)bar"])?;
+    /// let matches = set.matches("$29 foobar")?;
+    /// assert_eq!(matches.iter().collect::<Vec<_>>(), vec![0, 1]);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn matches<S: Input + ?Sized>(&self, haystack: &S) -> Result<SetMatches> {
+        let mut matched_patterns = PatternSet::new(self.regexes.len());
+        let mut candidate_patterns = PatternSet::new(self.regexes.len());
+        let overlapping_input = RaInput::new(haystack.as_bytes());
+        let mut overlapping_dfa_gave_up = false;
+        if let Err(error) = self.overlapping_dfa.try_which_overlapping_matches(
+            &mut self.overlapping_cache_pool.get(),
+            &overlapping_input,
+            &mut candidate_patterns,
+        ) {
+            match error.kind() {
+                // The DFA gave up, so fall back to trying every pattern.
+                MatchErrorKind::Quit { .. } | MatchErrorKind::GaveUp { .. } => {
+                    overlapping_dfa_gave_up = true;
+                    for pattern_index in 0..self.regexes.len() {
+                        candidate_patterns.insert(PatternID::must(pattern_index));
+                    }
+                }
+                _ => return Err(Error::RuntimeError(RuntimeError::InnerError(error))),
+            }
+        }
+
+        for pattern in candidate_patterns.iter() {
+            let regex = &self.regexes[pattern.as_usize()];
+            // A fully delegated pattern is searched by the DFA as is, so a DFA match is already a real match.
+            if (!overlapping_dfa_gave_up
+                && self.members_share_dfa_syntax
+                && matches!(regex.inner, RegexImpl::Wrap { .. }))
+                || regex.is_match(haystack)?
+            {
+                matched_patterns.insert(pattern);
+            }
+        }
+
+        Ok(SetMatches { matched_patterns })
+    }
+
     fn match_pattern_at_input_position<'t, S: Input + ?Sized>(
         &self,
         pattern_index: usize,
@@ -574,6 +631,26 @@ impl RegexSet {
                 pattern_index,
                 captures,
             }))
+    }
+}
+
+/// The patterns that matched, returned by [`RegexSet::matches`].
+#[derive(Clone, Debug)]
+pub struct SetMatches {
+    matched_patterns: PatternSet,
+}
+
+impl SetMatches {
+    /// Returns true if the pattern with the given index matched.
+    pub fn matched(&self, index: usize) -> bool {
+        self.matched_patterns.contains(PatternID::must(index))
+    }
+
+    /// Returns the indices of the matched patterns in ascending order.
+    pub fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+        self.matched_patterns
+            .iter()
+            .map(|pattern| pattern.as_usize())
     }
 }
 
@@ -1015,5 +1092,43 @@ mod tests {
             "RegexSet should behave the same as a standalone regex"
         );
         assert_eq!(single, Some((1, 2)));
+    }
+
+    #[test]
+    fn matches_returns_every_pattern_that_matches_anywhere() {
+        let set = RegexSet::new([r"\d+", r"\w+", r"\.\d+", r"(?<=\$)\d+\.\d+", r"x"]).unwrap();
+        let set_matches = set.matches("$29.99").unwrap();
+
+        assert_eq!(
+            alloc::vec![0, 1, 2, 3],
+            set_matches.iter().collect::<alloc::vec::Vec<_>>()
+        );
+        assert!(set_matches.matched(2));
+        assert!(!set_matches.matched(4));
+    }
+
+    #[test]
+    fn matches_falls_back_to_every_pattern_when_dfa_quits() {
+        // The DFA quits on non-ASCII input when a pattern has a Unicode word boundary.
+        let set = RegexSet::new([r"\bx\b", r"é", r"y"]).unwrap();
+        let set_matches = set.matches("é x").unwrap();
+
+        assert_eq!(
+            alloc::vec![0, 1],
+            set_matches.iter().collect::<alloc::vec::Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn matches_confirms_easy_patterns_built_with_other_options() {
+        // The overlapping DFA treats `\w` as Unicode, but this member was built with Unicode disabled.
+        let regex = crate::RegexBuilder::new(r"\w")
+            .unicode_mode(false)
+            .build()
+            .unwrap();
+        let set =
+            RegexSet::from_regexes([alloc::sync::Arc::new(regex)], Default::default()).unwrap();
+
+        assert!(!set.matches("é").unwrap().matched(0));
     }
 }

@@ -82,18 +82,36 @@ pub fn optimize(tree: &mut ExprTree, options: OptimizeOptions) -> bool {
     // apply even when the pattern must stay on the VM (e.g. `find_not_empty`).
     // An explicit capture group 0 added above is numbered before the pattern's own groups.
     let mut next_group = if requires_capture_group_fixup { 0 } else { 1 };
-    optimize_nested_repeats(&mut tree.expr, &tree.backrefs, &mut next_group);
+    // A conditional like `(?(1)a|b)` observes group 1 just like a backreference does.
+    let mut referenced_groups = tree.backrefs.clone();
+    collect_condition_groups(&tree.expr, tree.total_groups, &mut referenced_groups);
+    optimize_nested_repeats(&mut tree.expr, &referenced_groups, &mut next_group);
     optimize_merge_adjacent_atoms(&mut tree.expr);
     optimize_ambiguous_concat_repeats(&mut tree.expr);
 
     requires_capture_group_fixup
 }
 
+/// Adds the groups that `(?(group)...)` conditionals in `expr` check to `groups`.
+/// Groups above `total_groups` don't exist (the analyzer reports them), so they are
+/// skipped rather than inserted into the BitSet.
+fn collect_condition_groups(expr: &Expr, total_groups: usize, groups: &mut BitSet) {
+    if let Expr::BackrefExistsCondition { group, .. } = expr {
+        if *group <= total_groups {
+            groups.insert(*group);
+        }
+    }
+    for child in expr.children_iter() {
+        collect_condition_groups(child, total_groups, groups);
+    }
+}
+
 /// Simplify nested repeat quantifiers (e.g. `(?:x+)+` → `x+`) to help
 /// the VM avoid catastrophic backtracking from deeply nested quantifiers.
 /// Repeats around capture groups get special consideration not to affect
 /// capture semantics. This means that:
-/// - if backreferences are used, the optimization is not valid.
+/// - if a backreference or a conditional refers to the group, the optimization is not valid
+///   (`backrefs` holds the groups referred to by either).
 /// - if the outer group is optional, the capture group can be skipped entirely,
 ///   so we need to preserve that behavior.
 fn optimize_nested_repeats(expr: &mut Expr, backrefs: &BitSet, next_group: &mut usize) {
@@ -1213,6 +1231,17 @@ mod tests {
     fn backref_prevents_nested_repeat_simplification_around_group() {
         // \1 sees the group's last iteration, which (x+)+ and (x+) don't agree on.
         for pattern in [r"(x+){1,}\1", r"(x*){1,}\k<1>", r"((x)?){1,}\2"] {
+            let tree = Expr::parse_tree(pattern).unwrap();
+            let mut optimized_tree = Expr::parse_tree(pattern).unwrap();
+            optimize(&mut optimized_tree, OptimizeOptions::default());
+            assert_eq!(optimized_tree.expr, tree.expr, "{pattern}");
+        }
+    }
+
+    #[test]
+    fn conditional_prevents_nested_repeat_simplification_around_group() {
+        // (?(1)...) sees whether group 1 matched in an earlier iteration.
+        for pattern in [r"((?(1)a|b)+){1,}", r"((?(1)a|b)+){0,}"] {
             let tree = Expr::parse_tree(pattern).unwrap();
             let mut optimized_tree = Expr::parse_tree(pattern).unwrap();
             optimize(&mut optimized_tree, OptimizeOptions::default());
