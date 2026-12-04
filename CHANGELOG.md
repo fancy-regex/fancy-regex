@@ -9,6 +9,7 @@ with the exception that 0.x versions can break between minor versions.
 ## [Unreleased]
 ### Added
 ### Changed
+- Merge adjacent identical backreferences and subroutine calls during optimization (e.g. `\1\1\1` -> `\1{3}`), reducing repeated subroutine inlining during compilation. Seek-pattern approximations are now built as normalized `Expr` trees with node-count-bounded inlining before stringification, avoiding large intermediate seek-pattern strings.
 ### Fixed
 - A repeated capture group whose content is itself repeated, like `((?(1)a|b)+)+`, is no longer folded into a single iteration when a conditional checks it (or a group inside it). The conditional sees whether the group matched in an earlier iteration, so the fold changed results: `((?(1)a|b)+)+` matched only `b` in `baab` instead of `baa`. As with backreferences, such patterns now backtrack as written, so on long non-matching input they can hit the backtrack limit.
 
