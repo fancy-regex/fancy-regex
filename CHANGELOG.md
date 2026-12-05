@@ -11,6 +11,7 @@ with the exception that 0.x versions can break between minor versions.
 ### Changed
 ### Fixed
 - A repeated capture group whose content is itself repeated, like `((?(1)a|b)+)+`, is no longer folded into a single iteration when a conditional checks it (or a group inside it). The conditional sees whether the group matched in an earlier iteration, so the fold changed results: `((?(1)a|b)+)+` matched only `b` in `baab` instead of `baa`. As with backreferences, such patterns now backtrack as written, so on long non-matching input they can hit the backtrack limit.
+- In Oniguruma mode, whitespace or a comment inside an interval, like `(?x)a{1, 2}` or `a{1(?#c),2}`, now makes the `{` literal text, as in Oniguruma. It used to be skipped, so `(?x)a{1, 2}` was a repeat that matched `aa` instead of the literal text `a{1,2}`. Without Oniguruma mode it is unchanged.
 
 ## [0.21.0] - 2026-12-03
 ### Added
