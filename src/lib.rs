@@ -1093,6 +1093,11 @@ impl RegexOptionsBuilder {
     /// the limits, so in Oniguruma mode `{,}` matches the literal text `{,}`. `x{,3}` is
     /// `x{0,3}` in both modes.
     ///
+    /// Inside an interval, `(?#...)` comments are normally skipped, and so are whitespace
+    /// and `#` comments with the `x` flag, so `(?x)x{1, 3}` is `x{1,3}`. Oniguruma doesn't
+    /// skip them there, so in Oniguruma mode the `{` is literal text, like for other invalid
+    /// intervals, and `(?x)x{1, 3}` matches the literal text `x{1,3}`.
+    ///
     /// # Start of line (`^`) in multiline mode
     ///
     /// In multiline mode (`(?m)`), `^` normally matches at the start of the input and after
