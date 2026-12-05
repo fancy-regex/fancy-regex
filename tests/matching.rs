@@ -200,6 +200,34 @@ fn inline_flags_are_scoped_to_group() {
 }
 
 #[test]
+fn inline_flags_scope_across_alternatives_in_oniguruma_mode() {
+    fn oniguruma_is_match(pattern: &str, text: &str) -> bool {
+        let re = RegexBuilder::new(pattern)
+            .oniguruma_mode(true)
+            .build()
+            .unwrap();
+        re.is_match(text).unwrap()
+    }
+
+    // (?i) in a later alternative applies to that alternative tail only.
+    assert!(oniguruma_is_match("^(?:ab|c(?i)d|e)$", "ab"));
+    assert!(oniguruma_is_match("^(?:ab|c(?i)d|e)$", "cd"));
+    assert!(oniguruma_is_match("^(?:ab|c(?i)d|e)$", "cD"));
+    assert!(oniguruma_is_match("^(?:ab|c(?i)d|e)$", "ce"));
+    assert!(oniguruma_is_match("^(?:ab|c(?i)d|e)$", "cE"));
+    assert!(!oniguruma_is_match("^(?:ab|c(?i)d|e)$", "e"));
+    assert!(!oniguruma_is_match("^(?:ab|c(?i)d|e)$", "E"));
+    assert!(!oniguruma_is_match("^(?:ab|c(?i)d|e)$", "AB"));
+
+    // Mid-branch flag affects rest of that alternation/group scope.
+    assert!(oniguruma_is_match("^(?:ab(?i)c|d)e$", "abce"));
+    assert!(oniguruma_is_match("^(?:ab(?i)c|d)e$", "abCe"));
+    assert!(oniguruma_is_match("^(?:ab(?i)c|d)e$", "abde"));
+    assert!(oniguruma_is_match("^(?:ab(?i)c|d)e$", "abDe"));
+    assert!(!oniguruma_is_match("^(?:ab(?i)c|d)e$", "abcE"));
+}
+
+#[test]
 fn control_escapes_in_oniguruma_mode() {
     fn oniguruma_is_match(pattern: &str, text: &str) -> bool {
         let re = RegexBuilder::new(pattern)

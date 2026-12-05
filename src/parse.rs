@@ -1180,7 +1180,16 @@ impl<'a> Parser<'a> {
                     if ix == start || neg && ix == start + 1 {
                         return Err(unknown_flag(self.re, start, ix));
                     }
-                    return Ok((ix + 1, Expr::Empty));
+                    ix += 1;
+                    if self.flag(FLAG_ONIGURUMA_MODE) {
+                        // In Oniguruma, a bare flag group creates an implicit non
+                        // capturing group (i.e. can begin an alternation branch,
+                        // and applies until the enclosing `)` or end).
+                        let (end, child) = self.parse_re(ix, depth)?;
+                        self.flags = oldflags;
+                        return Ok((end, child));
+                    }
+                    return Ok((ix, Expr::Empty));
                 }
                 b':' => {
                     if neg && ix == start + 1 {
@@ -4462,6 +4471,59 @@ mod tests {
                 make_literal_case_insensitive("l", true),
                 make_literal_case_insensitive("o", true),
                 Expr::Assertion(Assertion::EndLine { crlf: false })
+            ])
+        );
+    }
+
+    #[test]
+    fn parse_flag_scope_oniguruma() {
+        let expr = parse_oniguruma("ab(?i)c|d").unwrap();
+        assert_eq!(
+            expr,
+            Expr::Concat(vec![
+                make_literal("a"),
+                make_literal("b"),
+                Expr::Alt(vec![
+                    make_literal_case_insensitive("c", true),
+                    make_literal_case_insensitive("d", true),
+                ]),
+            ])
+        );
+    }
+
+    #[test]
+    fn parse_flag_scope_group_oniguruma() {
+        let expr = parse_oniguruma("(?:ab(?i)c|d)e").unwrap();
+        assert_eq!(
+            expr,
+            Expr::Concat(vec![
+                Expr::Concat(vec![
+                    make_literal("a"),
+                    make_literal("b"),
+                    Expr::Alt(vec![
+                        make_literal_case_insensitive("c", true),
+                        make_literal_case_insensitive("d", true),
+                    ]),
+                ]),
+                make_literal("e"),
+            ])
+        );
+    }
+
+    #[test]
+    fn parse_flag_scope_later_alternative_oniguruma() {
+        let expr = parse_oniguruma("ab|c(?i)d|e").unwrap();
+        assert_eq!(
+            expr,
+            Expr::Alt(vec![
+                Expr::Concat(vec![make_literal("a"), make_literal("b")]),
+                Expr::Concat(vec![
+                    make_literal("c"),
+                    Expr::Alt(vec![
+                        make_literal_case_insensitive("d", true),
+                        make_literal_case_insensitive("e", true),
+                    ]),
+                ]),
             ])
         );
     }

@@ -46,9 +46,6 @@
   // No match found
   x2("(?m:.b)", "a\nb", 1, 3);
 
-  // Match found at start 1 and end 2 (expected 0 and 2)
-  x2("a(?i)b|c", "aC", 0, 2);
-
   // No match found
   x3("((?m:a.c))", "a\nc", 0, 3, 1);
 

@@ -10,12 +10,13 @@ with the exception that 0.x versions can break between minor versions.
 ### Added
 ### Changed
 ### Fixed
-- A repeated capture group whose content is itself repeated, like `((?(1)a|b)+)+`, is no longer folded into a single iteration when a conditional checks it (or a group inside it). The conditional sees whether the group matched in an earlier iteration, so the fold changed results: `((?(1)a|b)+)+` matched only `b` in `baab` instead of `baa`. As with backreferences, such patterns now backtrack as written, so on long non-matching input they can hit the backtrack limit.
+- A repeated capture group whose content is itself repeated, like `((?(1)a|b)+)+`, is no longer folded into a single iteration when a conditional checks it (or a group inside it). The conditional sees whether the group matched in an earlier iteration, so the fold changed results: `((?(1)a|b)+)+` matched only `b` in `baab` instead of `baa`. As with backreferences, such patterns now backtrack as written, so on long non-matching input they can hit the backtrack limit. (#346)
+- In Oniguruma mode, a flag before a `|` counts as where the alternative branches begin i.e. `a(?i)b|c` matches `aC` (#348)
 - In Oniguruma mode, whitespace or a comment inside an interval, like `(?x)a{1, 2}` or `a{1(?#c),2}`, now makes the `{` literal text, as in Oniguruma. It used to be skipped, so `(?x)a{1, 2}` was a repeat that matched `aa` instead of the literal text `a{1,2}`. Without Oniguruma mode it is unchanged.
 
 ## [0.21.0] - 2026-12-03
 ### Added
-- Add a `RegexOptionsBuilder::backref_fold` / `RegexBuilder::backref_fold` option to set the function used to compare a case-insensitive backreference with the captured text, instead of Unicode simple case folding. This makes it possible to emulate engines like Python's `re`, which compares the lowercase of each character.
+- Add a `RegexOptionsBuilder::backref_fold` / `RegexBuilder::backref_fold` option to set the function used to compare a case-insensitive backreference with the captured text, instead of Unicode simple case folding. This makes it possible to emulate engines like Python's `re`, which compares the lowercase of each character. (#338)
 ### Changed
 - Extends the `CharClassMatcher` idea to sequences to reduce compile times (#290)
 - Skip start positions where the first instruction of the program cannot match (#335)
