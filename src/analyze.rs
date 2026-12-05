@@ -171,8 +171,6 @@ struct Analyzer<'a> {
     /// a variable-length lookbehind, so the whole lookbehind is compiled on
     /// the VM. Lookaheads have no such restriction.
     in_lookbehind: bool,
-    /// Groups tested by `(?(N)...)` conditionals, range-checked after the visit like backrefs
-    condition_groups: Vec<usize>,
 }
 
 impl<'a> Analyzer<'a> {
@@ -450,8 +448,7 @@ impl<'a> Analyzer<'a> {
                 hard = true;
                 const_size = true;
             }
-            Expr::BackrefExistsCondition { group, .. } => {
-                self.condition_groups.push(group);
+            Expr::BackrefExistsCondition { .. } => {
                 hard = true;
                 const_size = true;
             }
@@ -997,7 +994,6 @@ pub fn analyze<'a>(tree: &'a ExprTree, ctx: AnalyzeContext) -> Result<Info<'a>> 
         leftmost_longest,
         in_lookahead: false,
         in_lookbehind: false,
-        condition_groups: Vec::new(),
     };
 
     let mut analyzed = analyzer.visit(&tree.expr, 0, false, 0)?;
@@ -1016,11 +1012,7 @@ pub fn analyze<'a>(tree: &'a ExprTree, ctx: AnalyzeContext) -> Result<Info<'a>> 
             group,
         ))));
     }
-    for group in tree
-        .backrefs
-        .iter()
-        .chain(analyzer.condition_groups.iter().copied())
-    {
+    for group in tree.backrefs.iter().chain(tree.condition_groups.iter()) {
         if group < start_group || group > max_valid_group {
             return Err(Error::CompileError(Box::new(CompileError::InvalidBackref(
                 group,
@@ -1330,6 +1322,7 @@ mod tests {
                 0,
             ),
             backrefs: BitSet::new(),
+            condition_groups: BitSet::new(),
             named_groups: NamedGroups::default(),
             numeric_capture_group_references: false,
             contains_subroutines: true,
@@ -1356,6 +1349,7 @@ mod tests {
                 0,
             ),
             backrefs: BitSet::new(),
+            condition_groups: BitSet::new(),
             named_groups: NamedGroups::default(),
             numeric_capture_group_references: false,
             contains_subroutines: true,
@@ -1386,6 +1380,7 @@ mod tests {
                 0,
             ),
             backrefs: BitSet::new(),
+            condition_groups: BitSet::new(),
             named_groups: NamedGroups::default(),
             numeric_capture_group_references: false,
             contains_subroutines: false,
