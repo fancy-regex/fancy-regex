@@ -305,7 +305,16 @@ impl<'a> Parser<'a> {
 
     // ix, lo, hi, fixed (an interval with no comma, like `{3}`)
     fn parse_repeat(&self, ix: usize) -> Result<(usize, usize, usize, bool)> {
-        let ix = self.optional_whitespace(ix + 1)?; // skip opening '{'
+        // Oniguruma doesn't skip whitespace or comments inside an interval, even
+        // with `(?x)`, so `(?x)a{1 ,2}` is literal text there
+        let optional_whitespace = |ix| {
+            if self.flag(FLAG_ONIGURUMA_MODE) {
+                Ok(ix)
+            } else {
+                self.optional_whitespace(ix)
+            }
+        };
+        let ix = optional_whitespace(ix + 1)?; // skip opening '{'
         let bytes = self.re.as_bytes();
         if ix == self.re.len() {
             return Err(Error::ParseError(ix, ParseError::InvalidRepeat));
@@ -320,7 +329,7 @@ impl<'a> Parser<'a> {
         } else {
             return Err(Error::ParseError(ix, ParseError::InvalidRepeat));
         };
-        let ix = self.optional_whitespace(end)?; // past lo number
+        let ix = optional_whitespace(end)?; // past lo number
         if ix == self.re.len() {
             return Err(Error::ParseError(ix, ParseError::InvalidRepeat));
         }
@@ -329,7 +338,7 @@ impl<'a> Parser<'a> {
         let hi = match bytes[ix] {
             b'}' => lo,
             b',' => {
-                end = self.optional_whitespace(ix + 1)?; // past ','
+                end = optional_whitespace(ix + 1)?; // past ','
                 if let Some((next, hi)) = parse_usize(self.re, end) {
                     end = next;
                     hi
@@ -342,7 +351,7 @@ impl<'a> Parser<'a> {
             }
             _ => return Err(Error::ParseError(ix, ParseError::InvalidRepeat)),
         };
-        let ix = self.optional_whitespace(end)?; // past hi number
+        let ix = optional_whitespace(end)?; // past hi number
         if ix == self.re.len() || bytes[ix] != b'}' {
             return Err(Error::ParseError(ix, ParseError::InvalidRepeat));
         }
@@ -3631,6 +3640,44 @@ mod tests {
                 greedy: true,
             }
         );
+    }
+
+    #[test]
+    fn interval_whitespace_oniguruma_mode() {
+        // Oniguruma doesn't skip whitespace or comments inside an interval, so the
+        // `{` is literal text, like for other invalid intervals
+        let cases = [
+            ("(?x)a{1 ,2}", "a\\{1,2}"),
+            ("(?x)a{1, 2}", "a\\{1,2}"),
+            ("(?x)a{1,2 }", "a\\{1,2}"),
+            ("(?x)a{ 2}", "a\\{2}"),
+            ("(?x)a{2 }", "a\\{2}"),
+            ("(?x)a{ ,2}", "a\\{,2}"),
+            ("(?x)a{1#c\n,2}", "a\\{1,2}"),
+            ("a{1(?#c),2}", "a\\{1,2}"),
+            ("a{(?#c)2}", "a\\{2}"),
+        ];
+        for (re, literal) in cases {
+            assert_eq!(
+                parse_oniguruma(re).unwrap(),
+                parse_oniguruma(literal).unwrap(),
+                "{:?}",
+                re
+            );
+        }
+
+        // Whitespace before the interval is still ignored
+        let repeat = Expr::Repeat {
+            child: Box::new(make_literal("a")),
+            lo: 1,
+            hi: 2,
+            greedy: true,
+        };
+        assert_eq!(parse_oniguruma("(?x)a {1,2}").unwrap(), repeat);
+
+        // Without Oniguruma mode it is still skipped inside the interval too
+        assert_eq!(p("(?x)a{ 1 , 2 }"), repeat);
+        assert_eq!(p("a{1(?#c),2}"), repeat);
     }
 
     #[test]
