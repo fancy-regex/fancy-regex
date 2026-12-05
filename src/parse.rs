@@ -1173,8 +1173,9 @@ impl<'a> Parser<'a> {
                     }
                     ix += 1;
                     if self.flag(FLAG_ONIGURUMA_MODE) {
-                        // In Oniguruma, a bare flag group affects the rest of the
-                        // current group/alternation (i.e. until the enclosing `)` or end).
+                        // In Oniguruma, a bare flag group creates an implicit non
+                        // capturing group (i.e. can begin an alternation branch,
+                        // and applies until the enclosing `)` or end).
                         let (end, child) = self.parse_re(ix, depth)?;
                         self.flags = oldflags;
                         return Ok((end, child));
@@ -4458,6 +4459,24 @@ mod tests {
                     ]),
                 ]),
                 make_literal("e"),
+            ])
+        );
+    }
+
+    #[test]
+    fn parse_flag_scope_later_alternative_oniguruma() {
+        let expr = parse_oniguruma("ab|c(?i)d|e").unwrap();
+        assert_eq!(
+            expr,
+            Expr::Alt(vec![
+                Expr::Concat(vec![make_literal("a"), make_literal("b")]),
+                Expr::Concat(vec![
+                    make_literal("c"),
+                    Expr::Alt(vec![
+                        make_literal_case_insensitive("d", true),
+                        make_literal_case_insensitive("e", true),
+                    ]),
+                ]),
             ])
         );
     }
