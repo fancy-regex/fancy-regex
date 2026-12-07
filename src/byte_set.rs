@@ -49,6 +49,12 @@ impl ByteSet {
             .all(|(self_word, other_word)| self_word & !other_word == 0)
     }
 
+    /// Returns whether the sets have no bytes in common.
+    #[inline]
+    pub fn is_disjoint(&self, other: &Self) -> bool {
+        self.0.iter().zip(other.0).all(|(a, b)| a & b == 0)
+    }
+
     /// Iterates over the bytes in the set, in ascending order
     pub fn iter(&self) -> impl Iterator<Item = u8> + '_ {
         set_bits(&self.0).map(|i| i as u8)
@@ -307,6 +313,20 @@ fn fancy_start(expr: &Expr, ctx: &mut HirCtx) -> Start {
 
 pub(crate) fn byte_set_from_expr(expr: &Expr, options: &RegexOptions) -> Option<ByteSet> {
     let mut hir_ctx = HirCtx::from(options);
+    match fancy_start(expr, &mut hir_ctx) {
+        Start::Definite(set) if !set.is_empty() => Some(set),
+        _ => None,
+    }
+}
+
+pub(crate) fn byte_set_from_compile_options(
+    expr: &Expr,
+    options: &crate::CompileOptions,
+) -> Option<ByteSet> {
+    let mut hir_ctx = HirCtx::new(
+        options.unicode,
+        matches!(options.bytes_mode, crate::BytesMode::Unicode),
+    );
     match fancy_start(expr, &mut hir_ctx) {
         Start::Definite(set) if !set.is_empty() => Some(set),
         _ => None,
