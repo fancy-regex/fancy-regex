@@ -8,6 +8,7 @@ with the exception that 0.x versions can break between minor versions.
 
 ## [Unreleased]
 ### Added
+- Add `EngineCache` and `RegexOptionsBuilder::engine_cache` / `RegexBuilder::engine_cache` to share compiled regex-automata engines between all regexes built with the same cache, instead of building a copy for each identical pattern or delegated fragment. This saves memory and compile time for applications that compile many patterns, like syntax highlighters. Requires the `std` feature.
 ### Changed
 ### Fixed
 - A repeated capture group whose content is itself repeated, like `((?(1)a|b)+)+`, is no longer folded into a single iteration when a conditional checks it (or a group inside it). The conditional sees whether the group matched in an earlier iteration, so the fold changed results: `((?(1)a|b)+)+` matched only `b` in `baab` instead of `baa`. As with backreferences, such patterns now backtrack as written, so on long non-matching input they can hit the backtrack limit. (#346)
