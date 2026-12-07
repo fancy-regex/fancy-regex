@@ -439,8 +439,7 @@ fn backrefs() {
 
 #[test]
 fn backrefs_casei_unicode_fold_orbits() {
-    // Simple case folding relates all of σ/ς/Σ; same UTF-8 length, so the
-    // backref window lines up and these match.
+    // Simple case folding relates all of σ/ς/Σ, so these match.
     assert_match(r"(σ)(?i:\1)", "σς");
     assert_match(r"(Σ)(?i:\1)", "Σς");
     // Simple folding is not full folding: ß does not fold to ss.
