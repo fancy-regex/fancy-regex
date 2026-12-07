@@ -13,6 +13,7 @@ with the exception that 0.x versions can break between minor versions.
 - A repeated capture group whose content is itself repeated, like `((?(1)a|b)+)+`, is no longer folded into a single iteration when a conditional checks it (or a group inside it). The conditional sees whether the group matched in an earlier iteration, so the fold changed results: `((?(1)a|b)+)+` matched only `b` in `baab` instead of `baa`. As with backreferences, such patterns now backtrack as written, so on long non-matching input they can hit the backtrack limit. (#346)
 - In Oniguruma mode, a flag before a `|` counts as where the alternative branches begin i.e. `a(?i)b|c` matches `aC` (#348)
 - In Oniguruma mode, whitespace or a comment inside an interval, like `(?x)a{1, 2}` or `a{1(?#c),2}`, now makes the `{` literal text, as in Oniguruma. It used to be skipped, so `(?x)a{1, 2}` was a repeat that matched `aa` instead of the literal text `a{1,2}`. Without Oniguruma mode it is unchanged.
+- A case-insensitive backreference now matches a character whose simple case fold has a different length in UTF-8 than the captured one, like `(?i)(.)\1` on `K\u{212A}` (KELVIN SIGN), `s\u{17F}` (LONG S) or `ß\u{1E9E}`. It used to compare a window of the captured text's length in bytes, so these failed to match. (#350)
 
 ## [0.21.0] - 2026-12-03
 ### Added

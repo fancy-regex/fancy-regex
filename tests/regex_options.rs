@@ -777,10 +777,13 @@ fn backref_fold_compares_case_insensitive_backreferences() {
         (r"(?i)(é)\1", "éÉ", true, true, false),
         // `ς` folds to `σ`, but it is its own lowercase
         (r"(?i)(σ)\1", "σς", true, false, false),
-        (r"(?i)(ſ)\1", "ſs", false, false, false),
+        // `ſ` folds to `s`, but it is its own lowercase
+        (r"(?i)(ſ)\1", "ſs", true, false, false),
         // The lowercase of `İ` is `i` followed by a combining dot, the first char is compared
         (r"(?i)(i)\1", "iİ", false, true, false),
-        // The matched text is longer than the captured text, so the match ends later
+        // Anchored, so the backref must also end at the end of the text. Default
+        // folding doesn't equate `i` and `İ`, but the lowercase fold does, and it
+        // consumes the whole `İ`, so only the lowercase column is true.
         (r"(?i)^(i)\1$", "iİ", false, true, false),
         (r"(?i)(ab)\1", "aba", false, false, false),
         // Backreferences that are not case-insensitive are not affected

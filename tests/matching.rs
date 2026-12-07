@@ -439,20 +439,58 @@ fn backrefs() {
 
 #[test]
 fn backrefs_casei_unicode_fold_orbits() {
-    // Simple case folding relates all of σ/ς/Σ; same UTF-8 length, so the
-    // backref window lines up and these match.
+    // Simple case folding relates all of σ/ς/Σ, so these match.
     assert_match(r"(σ)(?i:\1)", "σς");
     assert_match(r"(Σ)(?i:\1)", "Σς");
     // Simple folding is not full folding: ß does not fold to ss.
     assert_no_match(r"(ß)(?i:\1)", "ßss");
-    // The backref must match the folded text exactly; a folded prefix of the
-    // window (previously accepted via a substring search) is not a match.
-    assert_no_match(r"(ſa)(?i:\1)", "ſasab");
+    // The backref must match the folded text exactly, character by character:
+    // `sa` matches `ſa`, but the text after it is not part of the match, and a
+    // text that only partly folds to the captured one is not a match.
+    assert_match(r"(ſa)(?i:\1)", "ſasab");
+    assert_no_match(r"^(ſa)(?i:\1)$", "ſasab");
+    assert_no_match(r"(ſa)(?i:\1)", "ſasb");
     // Fold orbits whose members differ in UTF-8 length (ſ U+017F vs s,
-    // K U+212A vs k, Å U+212B vs å) cannot match through a backref because
-    // the window is sized in bytes from the captured text.
-    assert_no_match(r"(å)(?i:\1)", "å\u{212B}");
-    assert_no_match(r"(s)(?i:\1)", "sſ");
+    // K U+212A vs k, Å U+212B vs å) match too: the backref compares the
+    // text character by character instead of over a window sized in bytes
+    // from the captured text.
+    assert_match(r"(å)(?i:\1)", "å\u{212B}");
+    assert_match(r"(s)(?i:\1)", "sſ");
+}
+
+#[test]
+fn backrefs_casei_fold_with_different_utf8_lengths() {
+    // Simple case folding relates characters whose UTF-8 encodings differ in
+    // length, so the text matched by a case-insensitive backref can be longer
+    // or shorter in bytes than the captured text.
+    assert_match(r"(?i)(.)\1", "K\u{212A}"); // K / KELVIN SIGN, 1 vs 3 bytes
+    assert_match(r"(?i)(.)\1", "\u{212A}k"); // 3 vs 1 bytes
+    assert_match(r"(?i)(.)\1", "s\u{17F}"); // s / LONG S, 1 vs 2 bytes
+    assert_match(r"(?i)(.)\1", "\u{DF}\u{1E9E}"); // ß / ẞ, 2 vs 3 bytes
+    assert_match(r"(?i)(.)\1", "\u{3A9}\u{2126}"); // Ω / OHM SIGN, 2 vs 3 bytes
+    assert_match(r"(?i)(ks)\1", "ks\u{212A}\u{17F}");
+    assert_no_match(r"(?i)(.)\1", "K\u{17F}");
+    assert_no_match(r"(?i)(ks)\1", "ks\u{212A}");
+
+    // The backref consumes the whole folded character, so the rest of the
+    // pattern continues after it.
+    assert_match(r"(?i)^(s)\1x$", "s\u{17F}x");
+    assert_eq!(
+        common::regex(r"(?i)(k)\1")
+            .find("a\u{212A}kb")
+            .unwrap()
+            .unwrap()
+            .as_str(),
+        "\u{212A}k"
+    );
+    assert_eq!(
+        common::regex(r"(?i)(k)\1")
+            .find("ak\u{212A}b")
+            .unwrap()
+            .unwrap()
+            .as_str(),
+        "k\u{212A}"
+    );
 }
 
 #[test]
