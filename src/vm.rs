@@ -1275,30 +1275,35 @@ fn matches_literal<S: HaystackInput + ?Sized>(
     end <= s.len() && &s.as_bytes()[ix..end] == literal
 }
 
-fn matches_literal_casei_unicode(text: &str, literal: &str) -> bool {
-    let mut text_chars = text.chars();
-    let mut literal_chars = literal.chars();
-    loop {
-        match (text_chars.next(), literal_chars.next()) {
-            (None, None) => return true,
-            (Some(t), Some(l)) => {
-                if t == l {
-                    continue;
-                }
-                if t.is_ascii() && l.is_ascii() {
-                    if t.eq_ignore_ascii_case(&l) {
-                        continue;
-                    }
-                    return false;
-                }
-                if !chars_fold_equal(t, l) {
-                    return false;
-                }
-            }
-            // One string ended before the other: not equal under folding.
-            _ => return false,
+/// Matches the text at `ix` against `literal` under Unicode simple case folding, one
+/// character at a time. Returns the end of the matched text, which can have a different
+/// length in bytes than `literal` (e.g. `k` and KELVIN SIGN U+212A).
+fn matches_literal_casei_unicode<S: HaystackInput + ?Sized>(
+    s: &S,
+    ix: usize,
+    literal: &str,
+) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut end = ix;
+    for l in literal.chars() {
+        // Decode only the next character, the rest of the haystack doesn't need to be valid
+        let next = end + codepoint_len(*bytes.get(end)?);
+        let t = core::str::from_utf8(bytes.get(end..next)?)
+            .ok()?
+            .chars()
+            .next()?;
+        let equal = t == l
+            || if t.is_ascii() && l.is_ascii() {
+                t.eq_ignore_ascii_case(&l)
+            } else {
+                chars_fold_equal(t, l)
+            };
+        if !equal {
+            return None;
         }
+        end = next;
     }
+    Some(end)
 }
 
 /// Whether two codepoints are equal under Unicode simple case folding — the
@@ -1317,38 +1322,34 @@ fn chars_fold_equal(a: char, b: char) -> bool {
     }
 }
 
+/// Matches the text at `ix` against `literal` case insensitively. Returns the end of the
+/// matched text, which can have a different length in bytes than `literal` when Unicode
+/// case folding relates characters with UTF-8 encodings of different lengths.
 fn matches_literal_casei<S: HaystackInput + ?Sized>(
     s: &S,
     ix: usize,
-    end: usize,
     literal: &[u8],
     unicode: bool,
-) -> bool {
-    if end > s.len() {
-        return false;
-    }
+) -> Option<usize> {
+    let end = ix + literal.len();
     if matches_literal(s, ix, end, literal) {
-        return true;
+        return Some(end);
     }
-    if !s.is_char_boundary(ix) || !s.is_char_boundary(end) {
-        return false;
+    if unicode {
+        if let Ok(lit_str) = core::str::from_utf8(literal) {
+            if !s.is_char_boundary(ix) {
+                return None;
+            }
+            return matches_literal_casei_unicode(s, ix, lit_str);
+        }
+    }
+    if end > s.len() || !s.is_char_boundary(ix) || !s.is_char_boundary(end) {
+        return None;
     }
     let text_bytes = &s.as_bytes()[ix..end];
-    if text_bytes.is_ascii() && literal.is_ascii() {
-        return text_bytes.eq_ignore_ascii_case(literal);
-    }
-    if !unicode {
-        // ASCII-only case folding: if content is not ASCII, no match
-        return false;
-    }
-    // text captured and being backreferenced is not ascii, so we utilize regex-automata's case insensitive matching
-    if let (Ok(text_str), Ok(lit_str)) = (
-        core::str::from_utf8(text_bytes),
-        core::str::from_utf8(literal),
-    ) {
-        return matches_literal_casei_unicode(text_str, lit_str);
-    }
-    false
+    // ASCII-only case folding: if content is not ASCII, no match
+    (text_bytes.is_ascii() && literal.is_ascii() && text_bytes.eq_ignore_ascii_case(literal))
+        .then_some(end)
 }
 
 /// Matches the text at `ix` against `literal`, comparing the characters after mapping them
@@ -2049,8 +2050,9 @@ fn run_with<S: HaystackInput + ?Sized, T>(
                             None => break 'fail,
                         }
                     } else if casei {
-                        if !matches_literal_casei(haystack, ix, ix_end, ref_text, unicode) {
-                            break 'fail;
+                        match matches_literal_casei(haystack, ix, ref_text, unicode) {
+                            Some(end) => ix_end = end,
+                            None => break 'fail,
                         }
                     } else if !matches_literal(haystack, ix, ix_end, ref_text) {
                         break 'fail;
@@ -2380,24 +2382,35 @@ mod tests {
 
     #[test]
     fn casei_unicode_fold_equality() {
+        // Whether `text` as a whole matches `literal`.
+        fn fold_eq(text: &str, literal: &str) -> bool {
+            matches_literal_casei_unicode(text, 0, literal) == Some(text.len())
+        }
+
         // Same-case and simple-fold pairs match.
-        assert!(matches_literal_casei_unicode("ΑΛΦΑ", "αλφα"));
-        assert!(matches_literal_casei_unicode("σ", "ς"));
+        assert!(fold_eq("ΑΛΦΑ", "αλφα"));
+        assert!(fold_eq("σ", "ς"));
         // Fold orbits that cross scripts/blocks: ſ (U+017F) folds to s,
         // K (U+212A, Kelvin sign) folds to k, Å (U+212B, Angstrom sign)
         // folds to å.
-        assert!(matches_literal_casei_unicode("ſ", "s"));
-        assert!(matches_literal_casei_unicode("S", "ſ"));
-        assert!(matches_literal_casei_unicode("\u{212A}", "k"));
-        assert!(matches_literal_casei_unicode("\u{212B}", "å"));
+        assert!(fold_eq("ſ", "s"));
+        assert!(fold_eq("S", "ſ"));
+        assert!(fold_eq("\u{212A}", "k"));
+        assert!(fold_eq("\u{212B}", "å"));
         // Mixed ASCII/non-ASCII content.
-        assert!(matches_literal_casei_unicode("aΛb", "AλB"));
+        assert!(fold_eq("aΛb", "AλB"));
         // Simple folding does not include full case folding (ß ≠ ss).
-        assert!(!matches_literal_casei_unicode("straße", "STRASSE"));
+        assert!(!fold_eq("straße", "STRASSE"));
         // Both strings must end together: a folded prefix is not a match.
-        assert!(!matches_literal_casei_unicode("sab", "ſa"));
-        assert!(!matches_literal_casei_unicode("ſa", "ſab"));
-        assert!(!matches_literal_casei_unicode("αα", "α"));
+        assert!(!fold_eq("sab", "ſa"));
+        assert!(!fold_eq("ſa", "ſab"));
+        assert!(!fold_eq("αα", "α"));
+
+        // The matched text can differ in UTF-8 length from the literal.
+        assert_eq!(matches_literal_casei_unicode("\u{212A}x", 0, "k"), Some(3));
+        assert_eq!(matches_literal_casei_unicode("kx", 0, "\u{212A}"), Some(1));
+        assert_eq!(matches_literal_casei_unicode("a\u{17F}", 1, "S"), Some(3));
+        assert_eq!(matches_literal_casei_unicode("k", 0, "kk"), None);
     }
 
     #[test]
