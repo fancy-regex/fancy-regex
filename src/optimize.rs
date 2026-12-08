@@ -233,18 +233,13 @@ pub(crate) fn try_merge_adjacent_repeat_pair(
     b: &Expr,
     eligible_atom: fn(&Expr) -> bool,
 ) -> bool {
-    let Some((_, lo_a, hi_a, greedy_a)) = repeat_parts_for_merge(prev, eligible_atom) else {
+    let Some((atom_a, lo_a, hi_a, greedy_a)) = repeat_parts_for_merge(prev, eligible_atom) else {
         return false;
     };
-    let Some((_, lo_b, hi_b, greedy_b)) = repeat_parts_for_merge(b, eligible_atom) else {
+    let Some((atom_b, lo_b, hi_b, greedy_b)) = repeat_parts_for_merge(b, eligible_atom) else {
         return false;
     };
-    if greedy_a != greedy_b {
-        return false;
-    }
-    let atom_a = atom_for_merge(prev, eligible_atom).expect("eligible");
-    let atom_b = atom_for_merge(b, eligible_atom).expect("eligible");
-    if atom_a != atom_b {
+    if greedy_a != greedy_b || atom_a != atom_b {
         return false;
     }
     let lo = lo_a.saturating_add(lo_b);
@@ -252,37 +247,17 @@ pub(crate) fn try_merge_adjacent_repeat_pair(
         (usize::MAX, _) | (_, usize::MAX) => usize::MAX,
         (x, y) => x.saturating_add(y),
     };
-    let atom = take_merge_atom(prev);
     *prev = if lo == 1 && hi == 1 {
-        atom
+        atom_a.clone()
     } else {
         Expr::Repeat {
-            child: Box::new(atom),
+            child: Box::new(atom_a.clone()),
             lo,
             hi,
             greedy: greedy_a,
         }
     };
     true
-}
-
-fn atom_for_merge<'a>(e: &'a Expr, eligible_atom: fn(&Expr) -> bool) -> Option<&'a Expr> {
-    match e {
-        Expr::Repeat { child, .. } if eligible_atom(child.as_ref()) => Some(child.as_ref()),
-        _ if eligible_atom(e) => Some(e),
-        _ => None,
-    }
-}
-
-fn take_merge_atom(e: &mut Expr) -> Expr {
-    match e {
-        Expr::Repeat { child, .. } => {
-            let child_box = core::mem::replace(child, Box::new(Expr::Empty));
-            core::mem::replace(e, Expr::Empty);
-            *child_box
-        }
-        _ => core::mem::replace(e, Expr::Empty),
-    }
 }
 
 /// Return (atom, lo, hi, greedy) for a mergeable atom or repeat thereof.
