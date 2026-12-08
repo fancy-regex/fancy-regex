@@ -226,32 +226,62 @@ fn optimize_merge_adjacent_atoms(expr: &mut Expr) {
     }
 }
 
-/// Shared repeat-bound merge for an adjacent pair: returns merged expr if atoms are
-/// identical, mergeable, and have compatible greediness.
+/// Merge `b` into `prev` when both are the same mergeable atom/repeat with compatible greediness.
+/// On success, `prev` is replaced with the merged repeat and `true` is returned.
 pub(crate) fn try_merge_adjacent_repeat_pair(
-    a: &Expr,
+    prev: &mut Expr,
     b: &Expr,
     eligible_atom: fn(&Expr) -> bool,
-) -> Option<Expr> {
-    let (atom_a, lo_a, hi_a, greedy_a) = repeat_parts_for_merge(a, eligible_atom)?;
-    let (atom_b, lo_b, hi_b, greedy_b) = repeat_parts_for_merge(b, eligible_atom)?;
-    if greedy_a != greedy_b || atom_a != atom_b {
-        return None;
+) -> bool {
+    let Some((_, lo_a, hi_a, greedy_a)) = repeat_parts_for_merge(prev, eligible_atom) else {
+        return false;
+    };
+    let Some((_, lo_b, hi_b, greedy_b)) = repeat_parts_for_merge(b, eligible_atom) else {
+        return false;
+    };
+    if greedy_a != greedy_b {
+        return false;
+    }
+    let atom_a = atom_for_merge(prev, eligible_atom).expect("eligible");
+    let atom_b = atom_for_merge(b, eligible_atom).expect("eligible");
+    if atom_a != atom_b {
+        return false;
     }
     let lo = lo_a.saturating_add(lo_b);
     let hi = match (hi_a, hi_b) {
         (usize::MAX, _) | (_, usize::MAX) => usize::MAX,
         (x, y) => x.saturating_add(y),
     };
-    if lo == 1 && hi == 1 {
-        Some(atom_a.clone())
+    let atom = take_merge_atom(prev);
+    *prev = if lo == 1 && hi == 1 {
+        atom
     } else {
-        Some(Expr::Repeat {
-            child: Box::new(atom_a.clone()),
+        Expr::Repeat {
+            child: Box::new(atom),
             lo,
             hi,
             greedy: greedy_a,
-        })
+        }
+    };
+    true
+}
+
+fn atom_for_merge<'a>(e: &'a Expr, eligible_atom: fn(&Expr) -> bool) -> Option<&'a Expr> {
+    match e {
+        Expr::Repeat { child, .. } if eligible_atom(child.as_ref()) => Some(child.as_ref()),
+        _ if eligible_atom(e) => Some(e),
+        _ => None,
+    }
+}
+
+fn take_merge_atom(e: &mut Expr) -> Expr {
+    match e {
+        Expr::Repeat { child, .. } => {
+            let child_box = core::mem::replace(child, Box::new(Expr::Empty));
+            core::mem::replace(e, Expr::Empty);
+            *child_box
+        }
+        _ => core::mem::replace(e, Expr::Empty),
     }
 }
 
@@ -290,10 +320,7 @@ pub(crate) fn merge_adjacent_backref_subroutine_runs(parts: &mut Vec<Expr>) {
     let mut out: Vec<Expr> = Vec::with_capacity(parts.len());
     for e in parts.drain(..) {
         if let Some(prev) = out.last_mut() {
-            if let Some(merged) =
-                try_merge_adjacent_repeat_pair(prev, &e, is_backref_or_subroutine_atom)
-            {
-                *prev = merged;
+            if try_merge_adjacent_repeat_pair(prev, &e, is_backref_or_subroutine_atom) {
                 continue;
             }
         }
@@ -311,8 +338,7 @@ pub(crate) fn merge_adjacent_seek_repeat_runs(parts: &mut Vec<Expr>) {
     let mut out: Vec<Expr> = Vec::with_capacity(parts.len());
     for e in parts.drain(..) {
         if let Some(prev) = out.last_mut() {
-            if let Some(merged) = try_merge_adjacent_seek_repeat(prev, &e) {
-                *prev = merged;
+            if try_merge_adjacent_seek_repeat(prev, &e) {
                 continue;
             }
         }
@@ -321,15 +347,15 @@ pub(crate) fn merge_adjacent_seek_repeat_runs(parts: &mut Vec<Expr>) {
     *parts = out;
 }
 
-fn try_merge_adjacent_seek_repeat(a: &Expr, b: &Expr) -> Option<Expr> {
-    let (atom_a, lo_a, hi_a, greedy_a) = match a {
+fn try_merge_adjacent_seek_repeat(prev: &mut Expr, b: &Expr) -> bool {
+    let (lo_a, hi_a, greedy_a) = match prev {
         Expr::Repeat {
             child,
             lo,
             hi,
             greedy,
-        } if is_simple_seek_merge_atom(child) => (child.as_ref(), *lo, *hi, *greedy),
-        _ => return None,
+        } if is_simple_seek_merge_atom(child) => (*lo, *hi, *greedy),
+        _ => return false,
     };
     let (atom_b, lo_b, hi_b, greedy_b) = match b {
         Expr::Repeat {
@@ -338,22 +364,28 @@ fn try_merge_adjacent_seek_repeat(a: &Expr, b: &Expr) -> Option<Expr> {
             hi,
             greedy,
         } if is_simple_seek_merge_atom(child) => (child.as_ref(), *lo, *hi, *greedy),
-        _ => return None,
+        _ => return false,
     };
-    if greedy_a != greedy_b || atom_a != atom_b {
-        return None;
+    let same_atom = match prev {
+        Expr::Repeat { child, .. } => child.as_ref() == atom_b,
+        _ => false,
+    };
+    if !same_atom || greedy_a != greedy_b {
+        return false;
     }
     let lo = lo_a.saturating_add(lo_b);
     let hi = match (hi_a, hi_b) {
         (usize::MAX, _) | (_, usize::MAX) => usize::MAX,
         (x, y) => x.saturating_add(y),
     };
-    Some(Expr::Repeat {
-        child: Box::new(atom_a.clone()),
-        lo,
-        hi,
-        greedy: greedy_a,
-    })
+    if let Expr::Repeat {
+        lo: plo, hi: phi, ..
+    } = prev
+    {
+        *plo = lo;
+        *phi = hi;
+    }
+    true
 }
 
 fn optimize_ambiguous_concat_repeats(expr: &mut Expr) {
