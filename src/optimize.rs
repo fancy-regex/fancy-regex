@@ -86,6 +86,7 @@ pub fn optimize(tree: &mut ExprTree, options: OptimizeOptions) -> bool {
     let mut referenced_groups = tree.backrefs.clone();
     referenced_groups.union_with(&tree.condition_groups);
     optimize_nested_repeats(&mut tree.expr, &referenced_groups, &mut next_group);
+    optimize_merge_adjacent_atoms(&mut tree.expr);
     optimize_ambiguous_concat_repeats(&mut tree.expr);
 
     requires_capture_group_fixup
@@ -210,6 +211,156 @@ fn optimize_nested_repeats(expr: &mut Expr, backrefs: &BitSet, next_group: &mut 
     if let Some(replacement) = replacement {
         *expr = replacement;
     }
+}
+
+/// Merge adjacent identical backreferences or subroutine calls in concatenations,
+/// e.g. `\1\1\1` -> `\1{3}` and `\g<1>\g<1>` -> `\g<1>{2}`. This preserves
+/// semantics and reduces repeated subroutine inlining during compilation.
+fn optimize_merge_adjacent_atoms(expr: &mut Expr) {
+    for child in expr.children_iter_mut() {
+        optimize_merge_adjacent_atoms(child);
+    }
+
+    if let Expr::Concat(children) = expr {
+        merge_adjacent_backref_subroutine_runs(children);
+    }
+}
+
+/// Merge `b` into `prev` when both are the same mergeable atom/repeat with compatible greediness.
+/// On success, `prev` is replaced with the merged repeat and `true` is returned.
+pub(crate) fn try_merge_adjacent_repeat_pair(
+    prev: &mut Expr,
+    b: &Expr,
+    eligible_atom: fn(&Expr) -> bool,
+) -> bool {
+    let Some((atom_a, lo_a, hi_a, greedy_a)) = repeat_parts_for_merge(prev, eligible_atom) else {
+        return false;
+    };
+    let Some((atom_b, lo_b, hi_b, greedy_b)) = repeat_parts_for_merge(b, eligible_atom) else {
+        return false;
+    };
+    if greedy_a != greedy_b || atom_a != atom_b {
+        return false;
+    }
+    let lo = lo_a.saturating_add(lo_b);
+    let hi = match (hi_a, hi_b) {
+        (usize::MAX, _) | (_, usize::MAX) => usize::MAX,
+        (x, y) => x.saturating_add(y),
+    };
+    *prev = if lo == 1 && hi == 1 {
+        atom_a.clone()
+    } else {
+        Expr::Repeat {
+            child: Box::new(atom_a.clone()),
+            lo,
+            hi,
+            greedy: greedy_a,
+        }
+    };
+    true
+}
+
+/// Return (atom, lo, hi, greedy) for a mergeable atom or repeat thereof.
+pub(crate) fn repeat_parts_for_merge(
+    e: &Expr,
+    eligible_atom: fn(&Expr) -> bool,
+) -> Option<(&Expr, usize, usize, bool)> {
+    match e {
+        Expr::Repeat {
+            child,
+            lo,
+            hi,
+            greedy,
+        } if eligible_atom(child.as_ref()) => Some((child.as_ref(), *lo, *hi, *greedy)),
+        _ if eligible_atom(e) => Some((e, 1, 1, true)),
+        _ => None,
+    }
+}
+
+pub(crate) fn is_backref_or_subroutine_atom(e: &Expr) -> bool {
+    matches!(e, Expr::Backref { .. } | Expr::SubroutineCall(_))
+}
+
+pub(crate) fn is_simple_seek_merge_atom(e: &Expr) -> bool {
+    matches!(
+        e,
+        Expr::Delegate { .. } | Expr::Literal { .. } | Expr::Any { .. } | Expr::LiteralBytes { .. }
+    )
+}
+
+pub(crate) fn merge_adjacent_backref_subroutine_runs(parts: &mut Vec<Expr>) {
+    if parts.len() < 2 {
+        return;
+    }
+    let mut out: Vec<Expr> = Vec::with_capacity(parts.len());
+    for e in parts.drain(..) {
+        if let Some(prev) = out.last_mut() {
+            if try_merge_adjacent_repeat_pair(prev, &e, is_backref_or_subroutine_atom) {
+                continue;
+            }
+        }
+        out.push(e);
+    }
+    *parts = out;
+}
+
+pub(crate) fn merge_adjacent_seek_repeat_runs(parts: &mut Vec<Expr>) {
+    // Only merge explicit repeats of simple atoms (e.g. \w+ as delegate) to avoid
+    // mis-quantifying complex delegate patterns.
+    if parts.len() < 2 {
+        return;
+    }
+    let mut out: Vec<Expr> = Vec::with_capacity(parts.len());
+    for e in parts.drain(..) {
+        if let Some(prev) = out.last_mut() {
+            if try_merge_adjacent_seek_repeat(prev, &e) {
+                continue;
+            }
+        }
+        out.push(e);
+    }
+    *parts = out;
+}
+
+fn try_merge_adjacent_seek_repeat(prev: &mut Expr, b: &Expr) -> bool {
+    let (lo_a, hi_a, greedy_a) = match prev {
+        Expr::Repeat {
+            child,
+            lo,
+            hi,
+            greedy,
+        } if is_simple_seek_merge_atom(child) => (*lo, *hi, *greedy),
+        _ => return false,
+    };
+    let (atom_b, lo_b, hi_b, greedy_b) = match b {
+        Expr::Repeat {
+            child,
+            lo,
+            hi,
+            greedy,
+        } if is_simple_seek_merge_atom(child) => (child.as_ref(), *lo, *hi, *greedy),
+        _ => return false,
+    };
+    let same_atom = match prev {
+        Expr::Repeat { child, .. } => child.as_ref() == atom_b,
+        _ => false,
+    };
+    if !same_atom || greedy_a != greedy_b {
+        return false;
+    }
+    let lo = lo_a.saturating_add(lo_b);
+    let hi = match (hi_a, hi_b) {
+        (usize::MAX, _) | (_, usize::MAX) => usize::MAX,
+        (x, y) => x.saturating_add(y),
+    };
+    if let Expr::Repeat {
+        lo: plo, hi: phi, ..
+    } = prev
+    {
+        *plo = lo;
+        *phi = hi;
+    }
+    true
 }
 
 fn optimize_ambiguous_concat_repeats(expr: &mut Expr) {
@@ -1290,6 +1441,64 @@ mod tests {
             optimized_pattern(r"(?:a{2,}b?a{2,}){2,}"),
             r"(?:a{2,}(?:b{1}a{2,}|a{2})){2,}"
         );
+    }
+
+    #[test]
+    fn merge_adjacent_backrefs() {
+        let mut tree = Expr::parse_tree(r"(abc)\1\1\1").unwrap();
+        let _ = optimize(&mut tree, OptimizeOptions::default());
+        let Expr::Concat(children) = &tree.expr else {
+            panic!("expected concat");
+        };
+        assert_eq!(children.len(), 2);
+        assert!(matches!(children[0], Expr::Group(_)));
+        assert!(matches!(
+            children[1],
+            Expr::Repeat { ref child, lo: 3, hi: 3, greedy: true }
+                if matches!(**child, Expr::Backref { group: 1, casei: false })
+        ));
+    }
+
+    #[test]
+    fn merge_adjacent_subroutine_calls() {
+        let mut tree = Expr::parse_tree(r"(abc)\g<1>\g<1>").unwrap();
+        let _ = optimize(&mut tree, OptimizeOptions::default());
+        let Expr::Concat(children) = &tree.expr else {
+            panic!("expected concat");
+        };
+        assert_eq!(children.len(), 2);
+        assert!(matches!(
+            children[1],
+            Expr::Repeat { ref child, lo: 2, hi: 2, greedy: true }
+                if matches!(**child, Expr::SubroutineCall(1))
+        ));
+    }
+
+    #[test]
+    fn merge_adjacent_backrefs_mixed_with_repeat() {
+        let mut tree = Expr::parse_tree(r"(a)\1{2}\1").unwrap();
+        let _ = optimize(&mut tree, OptimizeOptions::default());
+        let Expr::Concat(children) = &tree.expr else {
+            panic!("expected concat");
+        };
+        assert_eq!(children.len(), 2);
+        assert!(matches!(
+            children[1],
+            Expr::Repeat { ref child, lo: 3, hi: 3, greedy: true }
+                if matches!(**child, Expr::Backref { group: 1, casei: false })
+        ));
+    }
+
+    #[test]
+    fn do_not_merge_different_backrefs() {
+        let mut tree = Expr::parse_tree(r"(a)(b)\1\2").unwrap();
+        let _ = optimize(&mut tree, OptimizeOptions::default());
+        let Expr::Concat(children) = &tree.expr else {
+            panic!("expected concat");
+        };
+        assert_eq!(children.len(), 4);
+        assert!(matches!(children[2], Expr::Backref { group: 1, .. }));
+        assert!(matches!(children[3], Expr::Backref { group: 2, .. }));
     }
 
     // Differential test using the std `regex` crate as a cross-check.

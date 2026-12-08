@@ -39,7 +39,7 @@ use alloc::collections::BTreeMap as Map;
 use std::collections::HashMap as Map;
 
 use crate::analyze::Info;
-use crate::seek::build_seek_pattern;
+use crate::seek::build_seek_pattern_string;
 use crate::to_hir::{expr_to_hir, HirCtx};
 #[cfg(feature = "variable-lookbehinds")]
 use crate::vm::{CachePoolFn, HardVariableLookbehind, ReverseBackwardsDelegate};
@@ -1016,8 +1016,7 @@ impl<'a> Compiler<'a> {
         let candidate_save = self.b.newsave();
         self.b.add(Insn::Save(candidate_save))?;
 
-        let mut seek_pattern = String::new();
-        build_seek_pattern(inner, &self.group_info_map, 0, &mut seek_pattern, 0, true);
+        let seek_pattern = build_seek_pattern_string(inner, &self.group_info_map, true);
 
         use regex_automata::hybrid::dfa;
         use regex_automata::nfa::thompson;
@@ -1894,8 +1893,7 @@ pub fn compile(info: &Info<'_>, options: CompileOptions) -> Result<Prog> {
         delegate_memo: Map::new(),
     };
 
-    let mut seek_pattern = String::new();
-    build_seek_pattern(info, &c.group_info_map, 0, &mut seek_pattern, 0, false);
+    let seek_pattern = build_seek_pattern_string(info, &c.group_info_map, false);
 
     if !c.options.anchored {
         let mut used_seek = false;

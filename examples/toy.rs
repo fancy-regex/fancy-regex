@@ -375,7 +375,7 @@ digraph G {
         // instruction that pre-filters positions before running the full VM.
         let expected_with_seek = "  ".to_owned()
             + "\
-  0: Seek(Seek { pattern: \"a+b*b*\" })
+  0: Seek(Seek { pattern: \"a+b*\" })
   1: Save(0)
   2: Lit(\"a\")
   3: Split(2, 4)
