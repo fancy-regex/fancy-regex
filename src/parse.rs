@@ -46,6 +46,8 @@ pub(crate) type NamedGroups = Map<String, Vec<usize>>;
 pub struct ExprTree {
     pub expr: Expr,
     pub backrefs: BitSet,
+    /// Capture groups observed by `(?(N)... )` conditionals.
+    pub condition_groups: BitSet,
     pub named_groups: NamedGroups,
     pub(crate) numeric_capture_group_references: bool,
     pub contains_subroutines: bool,
@@ -53,9 +55,10 @@ pub struct ExprTree {
     /// Total number of capture groups in the pattern, as counted by the resolver.
     /// Used by the analyzer to validate that backreferences refer to groups that exist.
     pub(crate) total_groups: usize,
-    /// The first backreference group number that exceeds `total_groups`, if any.
-    /// Such numbers are not inserted into `backrefs` (to avoid allocating memory proportional
-    /// to an arbitrarily large value); the analyzer reads this field instead to report the error.
+    /// The first capture group reference (backreference or conditional) that exceeds
+    /// `total_groups`, if any. Such numbers are not inserted into `backrefs`/`condition_groups`
+    /// to avoid allocating memory proportional to an arbitrarily large value; the analyzer reads
+    /// this field instead to report the error.
     pub(crate) out_of_range_backref: Option<usize>,
     /// Whether numbered groups were ignored (treated as non-capturing) during parsing
     pub(crate) numbered_groups_ignored: bool,
@@ -95,6 +98,7 @@ impl<'a> Parser<'a> {
             out_of_range_backref: None,
             curr_group: 0,
             backrefs: Default::default(),
+            condition_groups: Default::default(),
         };
         resolver.resolve_groups(&mut expr);
         resolver.total_groups = resolver.next_group_index - 1;
@@ -105,6 +109,7 @@ impl<'a> Parser<'a> {
         Ok(ExprTree {
             expr,
             backrefs: resolver.backrefs,
+            condition_groups: resolver.condition_groups,
             named_groups: resolver.named_groups,
             numeric_capture_group_references: p.numeric_capture_group_references,
             contains_subroutines: p.contains_subroutines,
@@ -305,7 +310,16 @@ impl<'a> Parser<'a> {
 
     // ix, lo, hi, fixed (an interval with no comma, like `{3}`)
     fn parse_repeat(&self, ix: usize) -> Result<(usize, usize, usize, bool)> {
-        let ix = self.optional_whitespace(ix + 1)?; // skip opening '{'
+        // Oniguruma doesn't skip whitespace or comments inside an interval, even
+        // with `(?x)`, so `(?x)a{1 ,2}` is literal text there
+        let optional_whitespace = |ix| {
+            if self.flag(FLAG_ONIGURUMA_MODE) {
+                Ok(ix)
+            } else {
+                self.optional_whitespace(ix)
+            }
+        };
+        let ix = optional_whitespace(ix + 1)?; // skip opening '{'
         let bytes = self.re.as_bytes();
         if ix == self.re.len() {
             return Err(Error::ParseError(ix, ParseError::InvalidRepeat));
@@ -320,7 +334,7 @@ impl<'a> Parser<'a> {
         } else {
             return Err(Error::ParseError(ix, ParseError::InvalidRepeat));
         };
-        let ix = self.optional_whitespace(end)?; // past lo number
+        let ix = optional_whitespace(end)?; // past lo number
         if ix == self.re.len() {
             return Err(Error::ParseError(ix, ParseError::InvalidRepeat));
         }
@@ -329,7 +343,7 @@ impl<'a> Parser<'a> {
         let hi = match bytes[ix] {
             b'}' => lo,
             b',' => {
-                end = self.optional_whitespace(ix + 1)?; // past ','
+                end = optional_whitespace(ix + 1)?; // past ','
                 if let Some((next, hi)) = parse_usize(self.re, end) {
                     end = next;
                     hi
@@ -342,7 +356,7 @@ impl<'a> Parser<'a> {
             }
             _ => return Err(Error::ParseError(ix, ParseError::InvalidRepeat)),
         };
-        let ix = self.optional_whitespace(end)?; // past hi number
+        let ix = optional_whitespace(end)?; // past hi number
         if ix == self.re.len() || bytes[ix] != b'}' {
             return Err(Error::ParseError(ix, ParseError::InvalidRepeat));
         }
@@ -1171,7 +1185,16 @@ impl<'a> Parser<'a> {
                     if ix == start || neg && ix == start + 1 {
                         return Err(unknown_flag(self.re, start, ix));
                     }
-                    return Ok((ix + 1, Expr::Empty));
+                    ix += 1;
+                    if self.flag(FLAG_ONIGURUMA_MODE) {
+                        // In Oniguruma, a bare flag group creates an implicit non
+                        // capturing group (i.e. can begin an alternation branch,
+                        // and applies until the enclosing `)` or end).
+                        let (end, child) = self.parse_re(ix, depth)?;
+                        self.flags = oldflags;
+                        return Ok((end, child));
+                    }
+                    return Ok((ix, Expr::Empty));
                 }
                 b':' => {
                     if neg && ix == start + 1 {
@@ -1457,6 +1480,8 @@ impl<'a> Parser<'a> {
 struct Resolver {
     named_groups: NamedGroups,
     backrefs: BitSet,
+    /// Capture groups observed by `(?(N)... )` conditionals.
+    condition_groups: BitSet,
     /// Maps each named group's name to the byte offset of its opening `(` in the pattern.
     /// Used to enforce that named backrefs (`\k<name>`) cannot refer to groups that appear
     /// later in the pattern (forward references by name are not supported for backrefs,
@@ -1465,10 +1490,11 @@ struct Resolver {
     ignore_numbered_groups: bool,
     next_group_index: usize,
     /// Total number of capture groups in the pattern, set after the first resolution pass.
-    /// Used to guard `backrefs` BitSet insertions against unreasonably large group numbers.
+    /// Used to guard capture-observing group insertions against unreasonably large group numbers.
     total_groups: usize,
-    /// The first backreference group number that exceeds `total_groups`, if any. Such numbers
-    /// are not inserted into `backrefs` to avoid allocating memory proportional to the raw value.
+    /// The first capture group reference (backreference or conditional) that exceeds
+    /// `total_groups`, if any. Such numbers are not inserted into `backrefs`/`condition_groups`
+    /// to avoid allocating memory proportional to the raw value.
     out_of_range_backref: Option<usize>,
     /// The number of the most recently opened capture group, mirroring the old single-pass
     /// parser's `curr_group` counter. It is updated each time a `Group` node is entered
@@ -1643,6 +1669,11 @@ impl Resolver {
                     relative_recursion_level,
                 } => {
                     if let Some(resolved_group) = self.resolve_target(target, None) {
+                        if resolved_group > self.total_groups {
+                            self.out_of_range_backref.get_or_insert(resolved_group);
+                        } else {
+                            self.condition_groups.insert(resolved_group);
+                        }
                         *expr = Expr::BackrefExistsCondition {
                             group: resolved_group,
                             relative_recursion_level: *relative_recursion_level,
@@ -3634,6 +3665,44 @@ mod tests {
     }
 
     #[test]
+    fn interval_whitespace_oniguruma_mode() {
+        // Oniguruma doesn't skip whitespace or comments inside an interval, so the
+        // `{` is literal text, like for other invalid intervals
+        let cases = [
+            ("(?x)a{1 ,2}", "a\\{1,2}"),
+            ("(?x)a{1, 2}", "a\\{1,2}"),
+            ("(?x)a{1,2 }", "a\\{1,2}"),
+            ("(?x)a{ 2}", "a\\{2}"),
+            ("(?x)a{2 }", "a\\{2}"),
+            ("(?x)a{ ,2}", "a\\{,2}"),
+            ("(?x)a{1#c\n,2}", "a\\{1,2}"),
+            ("a{1(?#c),2}", "a\\{1,2}"),
+            ("a{(?#c)2}", "a\\{2}"),
+        ];
+        for (re, literal) in cases {
+            assert_eq!(
+                parse_oniguruma(re).unwrap(),
+                parse_oniguruma(literal).unwrap(),
+                "{:?}",
+                re
+            );
+        }
+
+        // Whitespace before the interval is still ignored
+        let repeat = Expr::Repeat {
+            child: Box::new(make_literal("a")),
+            lo: 1,
+            hi: 2,
+            greedy: true,
+        };
+        assert_eq!(parse_oniguruma("(?x)a {1,2}").unwrap(), repeat);
+
+        // Without Oniguruma mode it is still skipped inside the interval too
+        assert_eq!(p("(?x)a{ 1 , 2 }"), repeat);
+        assert_eq!(p("a{1(?#c),2}"), repeat);
+    }
+
+    #[test]
     fn backref_exists_condition() {
         assert_eq!(
             p("(h)?(?(1))"),
@@ -4415,6 +4484,59 @@ mod tests {
                 make_literal_case_insensitive("l", true),
                 make_literal_case_insensitive("o", true),
                 Expr::Assertion(Assertion::EndLine { crlf: false })
+            ])
+        );
+    }
+
+    #[test]
+    fn parse_flag_scope_oniguruma() {
+        let expr = parse_oniguruma("ab(?i)c|d").unwrap();
+        assert_eq!(
+            expr,
+            Expr::Concat(vec![
+                make_literal("a"),
+                make_literal("b"),
+                Expr::Alt(vec![
+                    make_literal_case_insensitive("c", true),
+                    make_literal_case_insensitive("d", true),
+                ]),
+            ])
+        );
+    }
+
+    #[test]
+    fn parse_flag_scope_group_oniguruma() {
+        let expr = parse_oniguruma("(?:ab(?i)c|d)e").unwrap();
+        assert_eq!(
+            expr,
+            Expr::Concat(vec![
+                Expr::Concat(vec![
+                    make_literal("a"),
+                    make_literal("b"),
+                    Expr::Alt(vec![
+                        make_literal_case_insensitive("c", true),
+                        make_literal_case_insensitive("d", true),
+                    ]),
+                ]),
+                make_literal("e"),
+            ])
+        );
+    }
+
+    #[test]
+    fn parse_flag_scope_later_alternative_oniguruma() {
+        let expr = parse_oniguruma("ab|c(?i)d|e").unwrap();
+        assert_eq!(
+            expr,
+            Expr::Alt(vec![
+                Expr::Concat(vec![make_literal("a"), make_literal("b")]),
+                Expr::Concat(vec![
+                    make_literal("c"),
+                    Expr::Alt(vec![
+                        make_literal_case_insensitive("d", true),
+                        make_literal_case_insensitive("e", true),
+                    ]),
+                ]),
             ])
         );
     }

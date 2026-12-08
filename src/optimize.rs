@@ -84,26 +84,12 @@ pub fn optimize(tree: &mut ExprTree, options: OptimizeOptions) -> bool {
     let mut next_group = if requires_capture_group_fixup { 0 } else { 1 };
     // A conditional like `(?(1)a|b)` observes group 1 just like a backreference does.
     let mut referenced_groups = tree.backrefs.clone();
-    collect_condition_groups(&tree.expr, tree.total_groups, &mut referenced_groups);
+    referenced_groups.union_with(&tree.condition_groups);
     optimize_nested_repeats(&mut tree.expr, &referenced_groups, &mut next_group);
     optimize_merge_adjacent_atoms(&mut tree.expr);
     optimize_ambiguous_concat_repeats(&mut tree.expr);
 
     requires_capture_group_fixup
-}
-
-/// Adds the groups that `(?(group)...)` conditionals in `expr` check to `groups`.
-/// Groups above `total_groups` don't exist (the analyzer reports them), so they are
-/// skipped rather than inserted into the BitSet.
-fn collect_condition_groups(expr: &Expr, total_groups: usize, groups: &mut BitSet) {
-    if let Expr::BackrefExistsCondition { group, .. } = expr {
-        if *group <= total_groups {
-            groups.insert(*group);
-        }
-    }
-    for child in expr.children_iter() {
-        collect_condition_groups(child, total_groups, groups);
-    }
 }
 
 /// Simplify nested repeat quantifiers (e.g. `(?:x+)+` → `x+`) to help

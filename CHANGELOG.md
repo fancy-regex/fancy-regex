@@ -9,13 +9,17 @@ with the exception that 0.x versions can break between minor versions.
 ## [Unreleased]
 ### Added
 ### Changed
+- Atomicize greedy repeats in hard concatenations when the repeated atom's definite first-byte set is disjoint from the next element's, avoiding unnecessary VM backtracking while preserving semantics.
 - Merge adjacent identical backreferences and subroutine calls during optimization (e.g. `\1\1\1` -> `\1{3}`), reducing repeated subroutine inlining during compilation. Seek-pattern approximations are now built as normalized `Expr` trees with node-count-bounded inlining before stringification, avoiding large intermediate seek-pattern strings.
 ### Fixed
-- A repeated capture group whose content is itself repeated, like `((?(1)a|b)+)+`, is no longer folded into a single iteration when a conditional checks it (or a group inside it). The conditional sees whether the group matched in an earlier iteration, so the fold changed results: `((?(1)a|b)+)+` matched only `b` in `baab` instead of `baa`. As with backreferences, such patterns now backtrack as written, so on long non-matching input they can hit the backtrack limit.
+- A repeated capture group whose content is itself repeated, like `((?(1)a|b)+)+`, is no longer folded into a single iteration when a conditional checks it (or a group inside it). The conditional sees whether the group matched in an earlier iteration, so the fold changed results: `((?(1)a|b)+)+` matched only `b` in `baab` instead of `baa`. As with backreferences, such patterns now backtrack as written, so on long non-matching input they can hit the backtrack limit. (#346)
+- In Oniguruma mode, a flag before a `|` counts as where the alternative branches begin i.e. `a(?i)b|c` matches `aC` (#348)
+- In Oniguruma mode, whitespace or a comment inside an interval, like `(?x)a{1, 2}` or `a{1(?#c),2}`, now makes the `{` literal text, as in Oniguruma. It used to be skipped, so `(?x)a{1, 2}` was a repeat that matched `aa` instead of the literal text `a{1,2}`. Without Oniguruma mode it is unchanged.
+- A case-insensitive backreference now matches a character whose simple case fold has a different length in UTF-8 than the captured one, like `(?i)(.)\1` on `K\u{212A}` (KELVIN SIGN), `s\u{17F}` (LONG S) or `ß\u{1E9E}`. It used to compare a window of the captured text's length in bytes, so these failed to match. (#350)
 
 ## [0.21.0] - 2026-12-03
 ### Added
-- Add a `RegexOptionsBuilder::backref_fold` / `RegexBuilder::backref_fold` option to set the function used to compare a case-insensitive backreference with the captured text, instead of Unicode simple case folding. This makes it possible to emulate engines like Python's `re`, which compares the lowercase of each character.
+- Add a `RegexOptionsBuilder::backref_fold` / `RegexBuilder::backref_fold` option to set the function used to compare a case-insensitive backreference with the captured text, instead of Unicode simple case folding. This makes it possible to emulate engines like Python's `re`, which compares the lowercase of each character. (#338)
 ### Changed
 - Extends the `CharClassMatcher` idea to sequences to reduce compile times (#290)
 - Skip start positions where the first instruction of the program cannot match (#335)

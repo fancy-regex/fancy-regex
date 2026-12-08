@@ -654,11 +654,43 @@ impl<'a> Compiler<'a> {
 
         self.compile_delegates(&info.children[..prefix_end])?;
 
-        for child in info.children[prefix_end..suffix_begin].iter() {
-            self.visit(child, true)?;
+        let hard_children = &info.children[prefix_end..suffix_begin];
+        for (i, child) in hard_children.iter().enumerate() {
+            let next = hard_children.get(i + 1);
+            if hard && next.map_or(false, |n| self.can_atomicize_repeat_before(child, n)) {
+                self.b.add(Insn::BeginAtomic)?;
+                self.visit(child, false)?;
+                self.b.add(Insn::EndAtomic)?;
+            } else {
+                self.visit(child, true)?;
+            }
         }
 
         self.compile_delegates(&info.children[suffix_begin..])
+    }
+
+    fn can_atomicize_repeat_before(&self, child: &Info<'_>, next: &Info<'_>) -> bool {
+        let Expr::Repeat { greedy, .. } = child.expr else {
+            return false;
+        };
+        if !*greedy || child.children.is_empty() {
+            return false;
+        }
+        let repeat_child = &child.children[0];
+        // Only when the repeated atom cannot match what the next element can
+        // start with; then giving characters back from the repeat cannot help
+        // the next element match.
+        let Some(repeat_set) =
+            crate::byte_set::byte_set_from_compile_options(repeat_child.expr, &self.options)
+        else {
+            return false;
+        };
+        let Some(next_set) =
+            crate::byte_set::byte_set_from_compile_options(next.expr, &self.options)
+        else {
+            return false;
+        };
+        repeat_set.is_disjoint(&next_set)
     }
 
     fn compile_repeat(
