@@ -694,6 +694,22 @@ fn find_conditional() {
 }
 
 #[test]
+fn find_backtracks_into_repeat_before_disjoint_element() {
+    // None of these repeats can start with what follows them, but an
+    // iteration can still match in more than one way, so it has to stay open
+    // to backtracking: `ab?` has to give its `b` back.
+    assert_eq!(find(r"(?:(?:ab?)?b(?=c))+", "abc"), Some((0, 2)));
+    assert_eq!(find(r"(?:(a+b?)?b\1)+", "aaba"), Some((1, 4)));
+    // Both alternatives match the same text, but only the second one leaves
+    // group 1 unset for the conditional.
+    assert_eq!(find(r"(?:(?:(a)|a)?b(?(1)c|d))+", "abd"), Some((0, 3)));
+    assert_eq!(
+        find(r"(b){0}(?:(?:a\g<1>|ab)?c(?(1)x|y))+", "abcy"),
+        Some((0, 4))
+    );
+}
+
+#[test]
 fn find_endtext_before_newlines() {
     assert_eq!(find(r"\Z", "hello\nworld\n\n\n"), Some((11, 11)));
 }
