@@ -242,6 +242,13 @@ pub(crate) fn try_merge_adjacent_repeat_pair(
     if greedy_a != greedy_b || atom_a != atom_b {
         return false;
     }
+    // A subroutine call can match in more than one way. `\g<1>?\g<1>` tries
+    // every way of matching two calls before a single one, but `\g<1>{1,2}`
+    // tries a single call before the first call backtracks. So only merge
+    // into a fixed count, which keeps the order of `\g<1>\g<1>?`.
+    if lo_a != hi_a && matches!(atom_a, Expr::SubroutineCall(_)) {
+        return false;
+    }
     let lo = lo_a.saturating_add(lo_b);
     let hi = match (hi_a, hi_b) {
         (usize::MAX, _) | (_, usize::MAX) => usize::MAX,
@@ -1499,6 +1506,22 @@ mod tests {
         assert_eq!(children.len(), 4);
         assert!(matches!(children[2], Expr::Backref { group: 1, .. }));
         assert!(matches!(children[3], Expr::Backref { group: 2, .. }));
+    }
+
+    #[test]
+    fn do_not_merge_subroutine_call_into_variable_repeat() {
+        let mut tree = Expr::parse_tree(r"(a|ab)\g<1>?\g<1>").unwrap();
+        let _ = optimize(&mut tree, OptimizeOptions::default());
+        let Expr::Concat(children) = &tree.expr else {
+            panic!("expected concat");
+        };
+        assert_eq!(children.len(), 3);
+        assert!(matches!(
+            children[1],
+            Expr::Repeat { ref child, lo: 0, hi: 1, greedy: true }
+                if matches!(**child, Expr::SubroutineCall(1))
+        ));
+        assert!(matches!(children[2], Expr::SubroutineCall(1)));
     }
 
     // Differential test using the std `regex` crate as a cross-check.

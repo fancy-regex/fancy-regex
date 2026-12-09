@@ -710,6 +710,16 @@ fn find_backtracks_into_repeat_before_disjoint_element() {
 }
 
 #[test]
+fn find_backtracks_into_subroutine_call_before_another_call() {
+    // `\g<1>?\g<1>` tries every way of matching two calls before it tries a
+    // single call, so the first call backtracks to `ab` and the second
+    // matches `a`. As `\g<1>{1,2}` it would try a single `a` first.
+    assert_eq!(find(r"(a|ab){0}\g<1>?\g<1>b?", "aba"), Some((0, 3)));
+    assert_eq!(find(r"(a|ab){0}\g<1>*\g<1>b?", "aba"), Some((0, 3)));
+    assert_eq!(find(r"(a|ab){0}\g<1>\g<1>?b?", "aba"), Some((0, 2)));
+}
+
+#[test]
 fn find_endtext_before_newlines() {
     assert_eq!(find(r"\Z", "hello\nworld\n\n\n"), Some((11, 11)));
 }
