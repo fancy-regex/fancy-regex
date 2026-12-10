@@ -2676,6 +2676,25 @@ pub enum AstNode {
         /// Optional relative recursion level for the backreference
         relative_recursion_level: Option<isize>,
     },
+    /// An escape like `\12` which is a backreference if that many capture groups have been
+    /// opened before it, and an octal escape otherwise (Oniguruma mode only).
+    ///
+    /// Whether a capture group is counted depends on the whole pattern, for example plain groups
+    /// are not counted when named groups are present and unnamed groups are ignored, so this is
+    /// decided when resolving instead of when parsing.
+    BackrefOrOctalEscape {
+        /// The number of the group if this is a backreference
+        number: usize,
+        /// Whether the backreference matching is case-insensitive or not
+        casei: bool,
+        /// The character if this is an octal escape, or `None` if its value does not fit in a byte
+        octal: Option<Box<Expr>>,
+        /// The source text of the octal escape, used to report an invalid value
+        escape: String,
+        /// The digits that follow the octal escape and are matched as literals, if this is an
+        /// octal escape. For example the `4` in `\1234`.
+        trailing_digits: String,
+    },
     /// Subroutine Call
     SubroutineCall(CaptureGroupTarget),
     /// Backreference exists condition `(?(name)...)` or `(?(1)...)` - unresolved target.

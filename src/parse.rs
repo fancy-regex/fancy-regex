@@ -72,9 +72,6 @@ pub(crate) struct Parser<'a> {
     contains_subroutines: bool,
     self_recursive: bool,
     has_named_groups: bool,
-    /// How many capture groups have been opened so far, counting named groups too.
-    /// Used to tell a backreference like `\12` apart from an octal escape.
-    groups_opened: usize,
 }
 
 /// anything which involves a capture group name will be parsed into an AstNode
@@ -102,6 +99,7 @@ impl<'a> Parser<'a> {
             curr_group: 0,
             backrefs: Default::default(),
             condition_groups: Default::default(),
+            numeric_capture_group_references: false,
         };
         resolver.resolve_groups(&mut expr);
         resolver.total_groups = resolver.next_group_index - 1;
@@ -114,7 +112,8 @@ impl<'a> Parser<'a> {
             backrefs: resolver.backrefs,
             condition_groups: resolver.condition_groups,
             named_groups: resolver.named_groups,
-            numeric_capture_group_references: p.numeric_capture_group_references,
+            numeric_capture_group_references: p.numeric_capture_group_references
+                || resolver.numeric_capture_group_references,
             contains_subroutines: p.contains_subroutines,
             self_recursive: p.self_recursive,
             total_groups: resolver.total_groups,
@@ -131,7 +130,6 @@ impl<'a> Parser<'a> {
             contains_subroutines: false,
             self_recursive: false,
             has_named_groups: false,
-            groups_opened: 0,
         }
     }
 
@@ -578,7 +576,9 @@ impl<'a> Parser<'a> {
     /// `ix` points to the `\` character.
     ///
     /// - `\1` to `\9` are always backreferences, as is a longer number like `\12` if that many
-    ///   capture groups have been opened before it.
+    ///   capture groups have been opened before it. Which one it is depends on how the capture
+    ///   groups are numbered, so that is decided by the resolver, see
+    ///   [`AstNode::BackrefOrOctalEscape`].
     /// - Otherwise `\8` and `\9` are the literal digits `8` and `9`.
     /// - Otherwise the escape is an octal character code of up to three digits, like `\101`
     ///   or `\0`, and it only counts the digits that are octal. For example `\18` is `\1`
@@ -590,29 +590,59 @@ impl<'a> Parser<'a> {
         let bytes = self.re.as_bytes();
         let start = ix + 1;
         let first = bytes[start];
-        if !in_class && first != b'0' {
-            if let Some((_, number)) = parse_usize(self.re, start) {
-                if number <= 9 || number <= self.groups_opened {
-                    return self.parse_numbered_backref(start);
-                }
+        let mut digits_end = start;
+        while matches!(bytes.get(digits_end), Some(b'0'..=b'9')) {
+            digits_end += 1;
+        }
+        // the number to use if this is a backreference
+        let number = if in_class || first == b'0' {
+            None
+        } else {
+            self.re[start..digits_end].parse::<usize>().ok()
+        };
+        if matches!(number, Some(0..=9)) {
+            return self.parse_numbered_backref(start);
+        }
+
+        // the escape as an octal character code
+        let (end, octal) = if first == b'8' || first == b'9' {
+            (start + 1, Some(make_literal(&self.re[start..start + 1])))
+        } else {
+            let mut end = start;
+            let mut value = 0u32;
+            while end < start + 3 && matches!(bytes.get(end), Some(b'0'..=b'7')) {
+                value = value * 8 + u32::from(bytes[end] - b'0');
+                end += 1;
             }
+            let octal = if value > 0xFF {
+                None
+            } else {
+                Some(
+                    self.hex_to_literal(ix, end, &format!("{value:02x}"), true)?
+                        .1,
+                )
+            };
+            (end, octal)
+        };
+
+        if let Some(number) = number {
+            // could be a backreference to a group with a number this big
+            let node = AstNode::BackrefOrOctalEscape {
+                number,
+                casei: self.flag(FLAG_CASEI),
+                octal: octal.map(Box::new),
+                escape: self.re[ix..end].to_string(),
+                trailing_digits: self.re[end..digits_end].to_string(),
+            };
+            return Ok((digits_end, Expr::AstNode(node, ix)));
         }
-        if first == b'8' || first == b'9' {
-            return Ok((start + 1, make_literal(&self.re[start..start + 1])));
-        }
-        let mut end = start;
-        let mut value = 0u32;
-        while end < start + 3 && matches!(bytes.get(end), Some(b'0'..=b'7')) {
-            value = value * 8 + u32::from(bytes[end] - b'0');
-            end += 1;
-        }
-        if value > 0xFF {
-            return Err(Error::ParseError(
+        match octal {
+            Some(octal) => Ok((end, octal)),
+            None => Err(Error::ParseError(
                 ix,
                 ParseError::InvalidEscape(self.re[ix..end].to_string()),
-            ));
+            )),
         }
-        self.hex_to_literal(ix, end, &format!("{value:02x}"), true)
     }
 
     // ix points to \ character
@@ -1165,10 +1195,6 @@ impl<'a> Parser<'a> {
             (None, 0)
         };
         let ix = ix + skip;
-        if la.is_none() && skip != 2 {
-            // a capture group (plain or named), as opposed to a lookaround or atomic group
-            self.groups_opened += 1;
-        }
         let (ix, child) = self.parse_re(ix, depth)?;
         let ix = self.check_for_close_paren(ix)?;
         self.flags = oldflags;
@@ -1554,6 +1580,8 @@ struct Resolver {
     /// backref at any position sees the same value the old parser would have had at that
     /// point in its left-to-right scan.
     curr_group: usize,
+    /// Set when an escape like `\12` turned out to be a backreference instead of an octal escape.
+    numeric_capture_group_references: bool,
 }
 
 impl Resolver {
@@ -1650,6 +1678,61 @@ impl Resolver {
         }
     }
 
+    /// Resolve an escape like `\12` into either a backreference, if that many capture groups
+    /// have been opened so far, or an octal escape (followed by literal digits for any digits
+    /// that are not part of the escape). `ix` is the position of the escape in the pattern.
+    fn resolve_backref_or_octal_escape(&mut self, node: AstNode, ix: usize) -> Result<Vec<Expr>> {
+        let AstNode::BackrefOrOctalEscape {
+            number,
+            casei,
+            octal,
+            escape,
+            trailing_digits,
+        } = node
+        else {
+            unreachable!()
+        };
+        if number <= self.curr_group {
+            self.numeric_capture_group_references = true;
+            self.backrefs.insert(number);
+            return Ok(vec![Expr::Backref {
+                group: number,
+                casei,
+            }]);
+        }
+        let Some(octal) = octal else {
+            return Err(Error::ParseError(ix, ParseError::InvalidEscape(escape)));
+        };
+        let mut parts = vec![*octal];
+        parts.extend(
+            trailing_digits
+                .chars()
+                .map(|c| make_literal(&c.to_string())),
+        );
+        Ok(parts)
+    }
+
+    /// If `expr` is an escape like `\1234` inside of repeats, resolve it and replace it with the
+    /// last expression it resolves to. The earlier expressions are returned, so that the caller
+    /// can put them in front of the repeat.
+    fn split_octal_escape_prefix(&mut self, expr: &mut Expr) -> Result<Option<Vec<Expr>>> {
+        match expr {
+            Expr::Repeat { child, .. } | Expr::AtomicGroup(child) => {
+                self.split_octal_escape_prefix(child)
+            }
+            Expr::AstNode(AstNode::BackrefOrOctalEscape { .. }, ix) => {
+                let ix = *ix;
+                let Expr::AstNode(node, _) = core::mem::replace(expr, Expr::Empty) else {
+                    unreachable!()
+                };
+                let mut parts = self.resolve_backref_or_octal_escape(node, ix)?;
+                *expr = parts.pop().unwrap();
+                Ok(if parts.is_empty() { None } else { Some(parts) })
+            }
+            _ => Ok(None),
+        }
+    }
+
     fn resolve_capture_group_targets(&mut self, expr: &mut Expr) -> Result<()> {
         if let Expr::AstNode(astnode, ix) = expr {
             match astnode {
@@ -1701,6 +1784,18 @@ impl Resolver {
                         return Err(Error::ParseError(*ix, err));
                     }
                 }
+                AstNode::BackrefOrOctalEscape { .. } => {
+                    let ix = *ix;
+                    let Expr::AstNode(node, _) = core::mem::replace(expr, Expr::Empty) else {
+                        unreachable!()
+                    };
+                    let mut parts = self.resolve_backref_or_octal_escape(node, ix)?;
+                    *expr = if parts.len() == 1 {
+                        parts.pop().unwrap()
+                    } else {
+                        Expr::Concat(parts)
+                    };
+                }
                 AstNode::SubroutineCall(target) => {
                     // If a by-name target matches multiple capture groups sharing
                     // that name, don't resolve it: a subroutine call has no defined
@@ -1736,6 +1831,31 @@ impl Resolver {
                 }
             }
         } else {
+            // A quantifier only applies to the last character of an octal escape followed by
+            // digits (`\1234*` is `\123` and `4*`), so split off the escape before it.
+            if matches!(expr, Expr::Repeat { .. } | Expr::AtomicGroup(_)) {
+                if let Some(mut prefix) = self.split_octal_escape_prefix(expr)? {
+                    prefix.push(core::mem::replace(expr, Expr::Empty));
+                    *expr = Expr::Concat(prefix);
+                }
+            }
+            if let Expr::Concat(children) = expr {
+                let mut resolved = Vec::with_capacity(children.len());
+                for mut child in core::mem::take(children) {
+                    let may_split = matches!(
+                        child,
+                        Expr::AstNode(..) | Expr::Repeat { .. } | Expr::AtomicGroup(_)
+                    );
+                    self.resolve_capture_group_targets(&mut child)?;
+                    match child {
+                        // an octal escape followed by digits is more than one expression
+                        Expr::Concat(parts) if may_split => resolved.extend(parts),
+                        child => resolved.push(child),
+                    }
+                }
+                *children = resolved;
+                return Ok(());
+            }
             match expr {
                 Expr::Group(_) => {
                     self.next_group_index += 1;
@@ -2402,6 +2522,40 @@ mod tests {
         let other = "(?:)(?=)(?!)(?<=)(?<!)(?>)()()()()()()()()()";
         assert_eq!(last(p(&format!("{other}\\10"))), make_literal("\x08"));
         assert_eq!(last(p(&format!("{other}()\\10"))), backref(10));
+
+        // groups that are ignored because there are named groups are not counted
+        let p_ignoring = |s: &str| {
+            let mut options = RegexOptions::default();
+            options.oniguruma_mode = true;
+            options.ignore_numbered_groups_when_named_groups_exist = true;
+            Expr::parse_tree_with_flags(s, options.compute_flags())
+                .unwrap()
+                .expr
+        };
+        let ignored = "(?<a>)()()()()()()()()()";
+        assert_eq!(last(p(&format!("{ignored}\\10"))), backref(10));
+        assert_eq!(
+            last(p_ignoring(&format!("{ignored}\\10"))),
+            make_literal("\x08")
+        );
+        let named_only = "(?<a>)(?<b>)(?<c>)(?<d>)(?<e>)(?<f>)(?<g>)(?<h>)(?<i>)(?<j>)";
+        assert_eq!(last(p_ignoring(&format!("{named_only}\\10"))), backref(10));
+
+        // a quantifier applies to the backreference or to the last digit of the octal escape
+        let repeat = |child| Expr::Repeat {
+            child: Box::new(child),
+            lo: 0,
+            hi: usize::MAX,
+            greedy: true,
+        };
+        assert_eq!(
+            last(p(&format!("{}\\18*", groups(17)))),
+            repeat(make_literal("8"))
+        );
+        assert_eq!(
+            last(p(&format!("{}\\18*", groups(18)))),
+            repeat(backref(18))
+        );
 
         // numbers that are too big to fit are never a backreference
         assert_eq!(

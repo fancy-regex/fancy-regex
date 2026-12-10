@@ -592,6 +592,7 @@ impl<'a> Analyzer<'a> {
                     }
                     AstNode::AstGroup { .. }
                     | AstNode::Backref { .. }
+                    | AstNode::BackrefOrOctalEscape { .. }
                     | AstNode::BackrefExistsCondition { .. } => {
                         return Err(Error::CompileError(Box::new(
                             CompileError::UnresolvedAstNode(ix, format!("{:?}", astnode)),
