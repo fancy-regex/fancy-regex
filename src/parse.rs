@@ -586,7 +586,7 @@ impl<'a> Parser<'a> {
     ///
     /// Inside a character class there are no backreferences, so a digit is always an octal
     /// escape (or a literal `8` or `9`).
-    fn parse_digit_escape(&mut self, ix: usize, in_class: bool) -> Result<(usize, Expr)> {
+    fn parse_oniguruma_digit_escape(&mut self, ix: usize, in_class: bool) -> Result<(usize, Expr)> {
         let bytes = self.re.as_bytes();
         let start = ix + 1;
         let first = bytes[start];
@@ -654,7 +654,7 @@ impl<'a> Parser<'a> {
         let end = ix + 1 + codepoint_len(b);
         Ok(if b.is_ascii_digit() {
             if self.flag(FLAG_ONIGURUMA_MODE) {
-                return self.parse_digit_escape(ix, in_class);
+                return self.parse_oniguruma_digit_escape(ix, in_class);
             }
             return self.parse_numbered_backref(ix + 1);
         } else if matches!(b, b'k') && !in_class {
