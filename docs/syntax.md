@@ -15,6 +15,8 @@ Escapes:
 : escape control character (`\x1B`) \
 `\cX` or `\C-X`
 : control character for *X*, e.g. `\ca` or `\C-a` is `\x01` and `\c?` is `\x7F`. Use `\c\\` for `\x1C`. Only in Oniguruma mode \
+`\0`, `\ooo`
+: octal character code of up to three digits (`\0` to `\377`), e.g. `\101` is `A` and `\012` is `\x0A`. Outside of a character class, `\1` to `\9` are always backreferences, and so is a longer number like `\12` if that many capture groups have been opened before it; otherwise the digits are an octal code (and `\8` or `\9` is just the digit). Only in Oniguruma mode \
 `\K`
 : keep text matched so far out of the overall match ([docs](https://www.regular-expressions.info/keep.html))\
 `\G`

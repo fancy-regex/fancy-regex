@@ -8,6 +8,7 @@ with the exception that 0.x versions can break between minor versions.
 
 ## [Unreleased]
 ### Added
+- Octal escapes in Oniguruma mode: `\0`, `\101` and `[\044-\047]`. A number like `\12` is still a backreference if that many capture groups have been opened before it.
 ### Changed
 - Atomicize greedy repeats in hard concatenations when the repeated atom has a fixed size, sets no capture groups, and its definite first-byte set is disjoint from the next element's, avoiding unnecessary VM backtracking while preserving semantics.
 - Merge adjacent identical backreferences and subroutine calls during optimization (e.g. `\1\1\1` -> `\1{3}`; a subroutine call only merges into a fixed count before it, as in `\g<1>\g<1>?` -> `\g<1>{1,2}`, because a call can match in more than one way), reducing repeated subroutine inlining during compilation. Seek-pattern approximations are now built as normalized `Expr` trees with node-count-bounded inlining before stringification, avoiding large intermediate seek-pattern strings.

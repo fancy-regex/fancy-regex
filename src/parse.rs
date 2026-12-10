@@ -72,6 +72,9 @@ pub(crate) struct Parser<'a> {
     contains_subroutines: bool,
     self_recursive: bool,
     has_named_groups: bool,
+    /// How many capture groups have been opened so far, counting named groups too.
+    /// Used to tell a backreference like `\12` apart from an octal escape.
+    groups_opened: usize,
 }
 
 /// anything which involves a capture group name will be parsed into an AstNode
@@ -128,6 +131,7 @@ impl<'a> Parser<'a> {
             contains_subroutines: false,
             self_recursive: false,
             has_named_groups: false,
+            groups_opened: 0,
         }
     }
 
@@ -570,6 +574,47 @@ impl<'a> Parser<'a> {
         parse_usize(self.re, ix).ok_or(Error::ParseError(ix, ParseError::InvalidBackref))
     }
 
+    /// Parse an escape that starts with a decimal digit, following Oniguruma's rules.
+    /// `ix` points to the `\` character.
+    ///
+    /// - `\1` to `\9` are always backreferences, as is a longer number like `\12` if that many
+    ///   capture groups have been opened before it.
+    /// - Otherwise `\8` and `\9` are the literal digits `8` and `9`.
+    /// - Otherwise the escape is an octal character code of up to three digits, like `\101`
+    ///   or `\0`, and it only counts the digits that are octal. For example `\18` is `\1`
+    ///   followed by a literal `8`.
+    ///
+    /// Inside a character class there are no backreferences, so a digit is always an octal
+    /// escape (or a literal `8` or `9`).
+    fn parse_digit_escape(&mut self, ix: usize, in_class: bool) -> Result<(usize, Expr)> {
+        let bytes = self.re.as_bytes();
+        let start = ix + 1;
+        let first = bytes[start];
+        if !in_class && first != b'0' {
+            if let Some((_, number)) = parse_usize(self.re, start) {
+                if number <= 9 || number <= self.groups_opened {
+                    return self.parse_numbered_backref(start);
+                }
+            }
+        }
+        if first == b'8' || first == b'9' {
+            return Ok((start + 1, make_literal(&self.re[start..start + 1])));
+        }
+        let mut end = start;
+        let mut value = 0u32;
+        while end < start + 3 && matches!(bytes.get(end), Some(b'0'..=b'7')) {
+            value = value * 8 + u32::from(bytes[end] - b'0');
+            end += 1;
+        }
+        if value > 0xFF {
+            return Err(Error::ParseError(
+                ix,
+                ParseError::InvalidEscape(self.re[ix..end].to_string()),
+            ));
+        }
+        self.hex_to_literal(ix, end, &format!("{value:02x}"), true)
+    }
+
     // ix points to \ character
     fn parse_escape(&mut self, ix: usize, in_class: bool) -> Result<(usize, Expr)> {
         let bytes = self.re.as_bytes();
@@ -578,6 +623,9 @@ impl<'a> Parser<'a> {
         };
         let end = ix + 1 + codepoint_len(b);
         Ok(if b.is_ascii_digit() {
+            if self.flag(FLAG_ONIGURUMA_MODE) {
+                return self.parse_digit_escape(ix, in_class);
+            }
             return self.parse_numbered_backref(ix + 1);
         } else if matches!(b, b'k') && !in_class {
             // Named backref: \k<name>
@@ -1117,6 +1165,10 @@ impl<'a> Parser<'a> {
             (None, 0)
         };
         let ix = ix + skip;
+        if la.is_none() && skip != 2 {
+            // a capture group (plain or named), as opposed to a lookaround or atomic group
+            self.groups_opened += 1;
+        }
         let (ix, child) = self.parse_re(ix, depth)?;
         let ix = self.check_for_close_paren(ix)?;
         self.flags = oldflags;
@@ -2237,6 +2289,165 @@ mod tests {
                 &format!("Parsing error at position 0: Invalid escape: {}", escape),
             );
         }
+    }
+
+    #[test]
+    fn octal_escape_oniguruma_mode() {
+        let p = |s: &str| parse_oniguruma(s).unwrap();
+        assert_eq!(p("\\0"), make_literal("\x00"));
+        assert_eq!(p("\\00"), make_literal("\x00"));
+        assert_eq!(p("\\012"), make_literal("\n"));
+        assert_eq!(p("\\101"), make_literal("A"));
+        assert_eq!(p("\\052"), make_literal("*"));
+        assert_eq!(p("\\17"), make_literal("\x0f"));
+        assert_eq!(p("\\377"), make_literal("\u{ff}"));
+        assert_eq!(p("(?i)\\101"), make_literal_case_insensitive("A", true));
+        // at most three digits are part of the escape
+        assert_eq!(
+            p("\\0123"),
+            Expr::Concat(vec![make_literal("\n"), make_literal("3")])
+        );
+        assert_eq!(
+            p("\\1000"),
+            Expr::Concat(vec![make_literal("@"), make_literal("0")])
+        );
+        // a quantifier only applies to the last character
+        assert_eq!(
+            p("\\1234*"),
+            Expr::Concat(vec![
+                make_literal("S"),
+                Expr::Repeat {
+                    child: Box::new(make_literal("4")),
+                    lo: 0,
+                    hi: usize::MAX,
+                    greedy: true,
+                }
+            ])
+        );
+        // only octal digits are part of the escape, a following 8 or 9 is a literal
+        assert_eq!(
+            p("\\18"),
+            Expr::Concat(vec![make_literal("\x01"), make_literal("8")])
+        );
+        assert_eq!(
+            p("\\08"),
+            Expr::Concat(vec![make_literal("\x00"), make_literal("8")])
+        );
+        // `\8` and `\9` are literals unless there are that many groups
+        assert_eq!(
+            p("\\81"),
+            Expr::Concat(vec![make_literal("8"), make_literal("1")])
+        );
+        // a number that is too big for a byte
+        for (re, escape) in [("\\400", "\\400"), ("\\777", "\\777"), ("[\\400]", "\\400")] {
+            let pos = re.find('\\').unwrap();
+            assert_error_oniguruma(
+                re,
+                &format!("Parsing error at position {pos}: Invalid escape: {escape}"),
+            );
+        }
+        // the digits are always an octal escape if they are too big for a group number
+        assert_eq!(
+            p("(a)\\1000"),
+            Expr::Concat(vec![
+                make_group(make_literal("a")),
+                make_literal("@"),
+                make_literal("0")
+            ])
+        );
+    }
+
+    #[test]
+    fn octal_escape_or_backref_oniguruma_mode() {
+        let p = |s: &str| parse_oniguruma(s).unwrap();
+        let groups = |n: usize| "()".repeat(n);
+        let backref = |group| Expr::Backref {
+            group,
+            casei: false,
+        };
+        let last = |expr: Expr| match expr {
+            Expr::Concat(mut children) => children.pop().unwrap(),
+            _ => panic!("expected a concatenation"),
+        };
+
+        // `\1` to `\9` are always backreferences
+        assert_eq!(p("\\1"), backref(1));
+        assert_eq!(p("\\9"), backref(9));
+        assert_eq!(last(p(&format!("{}\\9", groups(2)))), backref(9));
+        assert_eq!(p("\\1\\2"), Expr::Concat(vec![backref(1), backref(2)]));
+
+        // a longer number is a backreference when that many groups have been opened
+        assert_eq!(p("\\12"), make_literal("\n"));
+        assert_eq!(last(p(&format!("{}\\12", groups(11)))), make_literal("\n"));
+        assert_eq!(last(p(&format!("{}\\12", groups(12)))), backref(12));
+        assert_eq!(last(p(&format!("{}\\12", groups(13)))), backref(12));
+        assert_eq!(last(p(&format!("{}\\10", groups(9)))), make_literal("\x08"));
+        assert_eq!(last(p(&format!("{}\\10", groups(10)))), backref(10));
+        assert_eq!(last(p(&format!("{}\\81", groups(80)))), make_literal("1"));
+        assert_eq!(last(p(&format!("{}\\81", groups(81)))), backref(81));
+
+        // a backreference to a group which comes after it is an octal escape
+        assert_eq!(
+            p("\\10()()()()()()()()()()"),
+            Expr::Concat(
+                core::iter::once(make_literal("\x08"))
+                    .chain((0..10).map(|_| make_group(Expr::Empty)))
+                    .collect()
+            )
+        );
+
+        // all kinds of capture groups are counted, but not other groups
+        let named = "(?<a>)(?P<b>)(?'c')()()()()()()()";
+        assert_eq!(last(p(&format!("{named}\\10"))), backref(10));
+        let other = "(?:)(?=)(?!)(?<=)(?<!)(?>)()()()()()()()()()";
+        assert_eq!(last(p(&format!("{other}\\10"))), make_literal("\x08"));
+        assert_eq!(last(p(&format!("{other}()\\10"))), backref(10));
+
+        // numbers that are too big to fit are never a backreference
+        assert_eq!(
+            p("\\99999999999999999999999"),
+            Expr::Concat(vec![make_literal("9"); 23])
+        );
+    }
+
+    #[test]
+    fn octal_escape_in_class_oniguruma_mode() {
+        let p = |s: &str| parse_oniguruma(s).unwrap();
+        assert_eq!(p("[\\101]"), p("[A]"));
+        assert_eq!(p("[\\0]"), p("[\\x00]"));
+        assert_eq!(p("[\\1]"), p("[\\x01]"));
+        assert_eq!(p("[\\052]"), p("[\\x2a]"));
+        assert_eq!(p("[\\135]"), p("[\\x5d]"));
+        assert_eq!(p("[a\\055z]"), p("[a\\x2dz]"));
+        assert_eq!(p("[\\044-\\047]"), p("[\\x24-\\x27]"));
+        assert_eq!(p("[\\18]"), p("[\\x018]"));
+        assert_eq!(p("[\\8\\9]"), p("[89]"));
+        assert_eq!(p("[^\\1\\2\\3]"), p("[^\\x01\\x02\\x03]"));
+        // it doesn't matter how many groups there are
+        assert_eq!(
+            p("()()()()()()()()()()()()[\\12]"),
+            p("()()()()()()()()()()()()[\\x0a]")
+        );
+    }
+
+    #[test]
+    fn octal_escape_not_supported_without_oniguruma_mode() {
+        assert_eq!(
+            p("\\101"),
+            Expr::Backref {
+                group: 101,
+                casei: false
+            }
+        );
+        assert_eq!(
+            p("\\0"),
+            Expr::Backref {
+                group: 0,
+                casei: false
+            }
+        );
+        fail("[\\101]");
+        fail("[\\1]");
     }
 
     #[test]
