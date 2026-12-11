@@ -4,12 +4,6 @@
 // x3 tests have an additional argument which is the group number to check.
 
 
-  // Compile failed: CompileError(InvalidBackref(17))
-  x2("\\17", "\017", 0, 1);
-
-  // Compile failed: ParseError(1, InvalidClass)
-  x2("[\\044-\\047]", "\046", 0, 1);
-
   // Compile failed: CompileError(InnerError(BuildError { kind: Syntax { pid: PatternID(0), err: Parse(Error { kind: ClassRangeInvalid, pattern: "[a-&&-a]", span: Span(Position(o: 1, l: 1, c: 2), Position(o: 4, l: 1, c: 5)) }) } }))
   x2("[a-&&-a]", "-", 0, 1);
 

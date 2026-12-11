@@ -1889,3 +1889,49 @@ fn hard_variable_lookbehind_negated_class_ascii() {
         Some((4, 5))
     );
 }
+
+#[test]
+fn oniguruma_octal_escape_or_backreference() {
+    let find = |re: &str, text: &str| {
+        let re = RegexBuilder::new(re).oniguruma_mode(true).build().unwrap();
+        re.find(text).unwrap().map(|m| (m.start(), m.end()))
+    };
+
+    // octal escapes
+    assert_eq!(find(r"\101", "xAx"), Some((1, 2)));
+    assert_eq!(find(r"\0", "x\0"), Some((1, 2)));
+    assert_eq!(find(r"\052+", "x**"), Some((1, 3)));
+    assert_eq!(find(r"(?i)\101", "xa"), Some((1, 2)));
+    assert_eq!(find(r"\1234*", "xS44"), Some((1, 4)));
+    assert_eq!(find(r"[\044-\047]+", "a$%&'b"), Some((1, 5)));
+    assert_eq!(find(r"[\135]", "a]"), Some((1, 2)));
+    assert_eq!(find(r"[a\055z]+", "a-z.b"), Some((0, 3)));
+    // the digits `8` and `9` are not octal
+    assert_eq!(find(r"\18", "x\u{1}8"), Some((1, 3)));
+    assert_eq!(find(r"\81", "x81"), Some((1, 3)));
+
+    // a number is only a backreference if that many groups come before it
+    assert_eq!(find(r"(a)\1", "aa"), Some((0, 2)));
+    assert_eq!(find(r"\12", "x\n"), Some((1, 2)));
+    assert_eq!(find(r"()()()()()()()()()()\10", "a"), Some((0, 0)));
+    assert_eq!(find(r"()()()()()()()()()\10", "a\u{8}"), Some((1, 2)));
+    assert_eq!(find(r"(a)()()()()()()()()(b)\10", "abb"), Some((0, 3)));
+
+    // The regular expression from the issue about octal escapes, with some text matching it
+    let re =
+        RegexBuilder::new(r"[\042\223\224\262\263\271]{2}\S{0,16}[\042\223\224\262\263\271]{2}")
+            .oniguruma_mode(true)
+            .build()
+            .unwrap();
+    let text = "see \"\"quoted\u{93}\u{94} here";
+    assert_eq!(
+        re.find(text).unwrap().map(|m| &text[m.start()..m.end()]),
+        Some("\"\"quoted\u{93}\u{94}")
+    );
+
+    // too big for a byte
+    assert!(RegexBuilder::new(r"\400")
+        .oniguruma_mode(true)
+        .build()
+        .is_err());
+}

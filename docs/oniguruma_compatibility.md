@@ -28,6 +28,7 @@ In Oniguruma mode (`RegexBuilder::oniguruma_mode(true)`), fancy-regex supports m
 - Absent repeater (`(?~absent)`)
 - Common escapes and anchors (`\A`, `\Z`, `\z`, `\G`, `\K`, `\R`, `\N`, `\O`)
 - Control character escapes (`\cX`, `\C-X`), which are only parsed in Oniguruma mode
+- Octal escapes (`\0`, `\101`, `[\044-\047]`), which are only parsed in Oniguruma mode
 
 ## Known gaps vs Oniguruma
 
