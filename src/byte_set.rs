@@ -333,6 +333,163 @@ pub(crate) fn byte_set_from_compile_options(
     }
 }
 
+/// A conservative over-approximation of bytes that can appear in a match of
+/// `expr`, used to prove that shrinking a variable-size repeat cannot produce a
+/// byte the next element could consume.
+pub(crate) fn possible_match_bytes_from_compile_options(
+    expr: &Expr,
+    options: &crate::CompileOptions,
+) -> Option<ByteSet> {
+    let mut hir_ctx = HirCtx::new(
+        options.unicode,
+        matches!(options.bytes_mode, crate::BytesMode::Unicode),
+    );
+    possible_bytes(expr, &mut hir_ctx)
+}
+
+fn possible_bytes(expr: &Expr, ctx: &mut HirCtx) -> Option<ByteSet> {
+    match expr {
+        Expr::Empty
+        | Expr::Assertion(_)
+        | Expr::KeepOut
+        | Expr::ContinueFromPreviousMatchEnd
+        | Expr::LookAround(_, _) => Some(ByteSet::default()),
+        Expr::Any { newline: true, .. } => {
+            // '.' includes newline; be conservative.
+            None
+        }
+        Expr::Any { newline: false, .. } => None,
+        Expr::Literal { val, casei } => {
+            let mut set = ByteSet::default();
+            for c in val.chars() {
+                if !c.is_ascii() {
+                    // Non-ASCII UTF-8 chars produce multi-byte sequences; our
+                    // byte-set logic is lead-byte oriented, so bail to stay sound.
+                    return None;
+                }
+                if !insert_class(&mut set, char_class(c), *casei) {
+                    return None;
+                }
+            }
+            Some(set)
+        }
+        Expr::LiteralBytes { bytes } => {
+            let mut set = ByteSet::default();
+            for &b in bytes {
+                set.insert(b);
+            }
+            Some(set)
+        }
+        Expr::Delegate { inner, casei } => {
+            let hir = parse_fragment(inner, ctx)?;
+            possible_bytes_hir(&hir, *casei)
+        }
+        Expr::Concat(children) | Expr::Alt(children) => {
+            let mut set = ByteSet::default();
+            for c in children {
+                let child = possible_bytes(c, ctx)?;
+                set.union(&child);
+            }
+            Some(set)
+        }
+        Expr::Group(child) => possible_bytes(child, ctx),
+        Expr::AtomicGroup(child) => possible_bytes(child, ctx),
+        Expr::Repeat { child, .. } => possible_bytes(child, ctx),
+        Expr::GeneralNewline { .. } => {
+            let mut set = ByteSet::default();
+            set.insert(b'\r');
+            set.insert(b'\n');
+            // Also covers \x0B, \x0C, \x85, U+2028, U+2029 lead bytes in UTF-8 mode.
+            // Conservative: bail for UTF-8 to avoid missing lead bytes.
+            if ctx.utf8() {
+                return None;
+            }
+            Some(set)
+        }
+        _ => None,
+    }
+}
+
+fn possible_bytes_hir(expr: &Hir, casei: bool) -> Option<ByteSet> {
+    match expr.kind() {
+        HirKind::Empty | HirKind::Look(_) => Some(ByteSet::default()),
+        HirKind::Literal(l) => {
+            let mut set = ByteSet::default();
+            if casei {
+                let s = core::str::from_utf8(&l.0).ok()?;
+                for c in s.chars() {
+                    if !insert_class(&mut set, char_class(c), true) {
+                        return None;
+                    }
+                }
+            } else {
+                for &b in l.0.iter() {
+                    set.insert(b);
+                }
+            }
+            Some(set)
+        }
+        HirKind::Class(class) => {
+            let mut set = ByteSet::default();
+            match class {
+                Class::Unicode(cls) => {
+                    let folded;
+                    let cls = if casei {
+                        let mut cls = cls.clone();
+                        if cls.try_case_fold_simple().is_err() {
+                            return None;
+                        }
+                        folded = cls;
+                        &folded
+                    } else {
+                        cls
+                    };
+                    for r in cls.ranges() {
+                        if r.start().is_ascii() {
+                            let end = r.end().min('\x7F') as u8;
+                            for b in (r.start() as u8)..=end {
+                                set.insert(b);
+                            }
+                        }
+                        if !r.end().is_ascii() {
+                            // Non-ascii UTF-8 lead bytes / continuation bytes are not
+                            // representable as "byte can appear at start of next atom"
+                            // in a way that's useful here; bail conservatively.
+                            return None;
+                        }
+                    }
+                }
+                Class::Bytes(cls) => {
+                    for r in cls.ranges() {
+                        for b in r.start()..=r.end() {
+                            set.insert(b);
+                            if casei && b.is_ascii_alphabetic() {
+                                set.insert(b.to_ascii_uppercase());
+                                set.insert(b.to_ascii_lowercase());
+                            }
+                        }
+                    }
+                }
+            }
+            if set.is_empty() {
+                None
+            } else {
+                Some(set)
+            }
+        }
+        HirKind::Capture(c) => possible_bytes_hir(&c.sub, casei),
+        HirKind::Repetition(r) => possible_bytes_hir(&r.sub, casei),
+        HirKind::Concat(c) | HirKind::Alternation(c) => {
+            let mut set = ByteSet::default();
+            for e in c {
+                let child = possible_bytes_hir(e, casei)?;
+                set.union(&child);
+            }
+            Some(set)
+        }
+    }
+}
+
 /// See [`crate::RegexOptionsBuilder::start_bytes`]
 pub(crate) fn start_bytes(pattern: &str, options: &RegexOptions) -> Result<Option<ByteSet>> {
     let mut tree = Expr::parse_tree_with_flags(pattern, options.compute_flags())?;

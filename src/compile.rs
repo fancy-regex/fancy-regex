@@ -678,11 +678,10 @@ impl<'a> Compiler<'a> {
         }
         let repeat_child = &child.children[0];
         // An atomic repeat can't backtrack into its last iteration either, so
-        // each iteration must match in only one way: a variable size atom like
-        // `ab?` could give back characters the next element needs, and an atom
-        // that sets capture groups (also through a subroutine call) could set
-        // them another way, which a later backreference or conditional sees.
-        if !repeat_child.const_size
+        // it must not produce an observably different match: an atom that sets
+        // capture groups (also through a subroutine call) could set them
+        // another way, which a later backreference or conditional sees.
+        if repeat_child.min_size == 0
             || repeat_child.start_group() != repeat_child.end_group()
             || repeat_child
                 .expr
@@ -690,20 +689,32 @@ impl<'a> Compiler<'a> {
         {
             return false;
         }
-        // Only when the repeated atom cannot match what the next element can
-        // start with; then giving characters back from the repeat cannot help
-        // the next element match.
-        let Some(repeat_set) =
-            crate::byte_set::byte_set_from_compile_options(repeat_child.expr, &self.options)
-        else {
-            return false;
-        };
         let Some(next_set) =
             crate::byte_set::byte_set_from_compile_options(next.expr, &self.options)
         else {
             return false;
         };
-        repeat_set.is_disjoint(&next_set)
+        // If the atom is const-size with no captures, internal backtracking can
+        // only change the matched content at the same length; it can't give
+        // characters back to the next element. Only the repeat boundary matters.
+        if repeat_child.const_size {
+            let Some(repeat_start) =
+                crate::byte_set::byte_set_from_compile_options(repeat_child.expr, &self.options)
+            else {
+                return false;
+            };
+            return repeat_start.is_disjoint(&next_set);
+        }
+        // For a variable-size atom, internal backtracking can also give back a
+        // character that appeared inside the atom's match. That's safe only when
+        // no byte that can appear in the atom's match can start the next element.
+        let Some(repeat_bytes) = crate::byte_set::possible_match_bytes_from_compile_options(
+            repeat_child.expr,
+            &self.options,
+        ) else {
+            return false;
+        };
+        repeat_bytes.is_disjoint(&next_set)
     }
 
     fn compile_repeat(
