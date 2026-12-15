@@ -209,14 +209,21 @@ impl<'a> Parser<'a> {
                     return Err(Error::ParseError(ix, ParseError::TargetNotRepeatable));
                 }
             }
-            ix = self.optional_whitespace(ix + 1)?;
+            let modifier_ix = ix + 1;
+            ix = self.optional_whitespace(modifier_ix)?;
+            // Oniguruma only reads a `?` or `+` right after the quantifier as a
+            // modifier, so `(?x)a* ?` is `(?:a*)?` there
+            let modifier_allowed = !self.flag(FLAG_ONIGURUMA_MODE) || ix == modifier_ix;
             // In Oniguruma, an interval with its limits swapped (like `{3,2}`) is
             // possessive, and a `?` after it is another quantifier, not a lazy modifier
             let swapped = self.flag(FLAG_ONIGURUMA_MODE) && hi < lo;
             // A `?` after a fixed interval like `{3}` is another quantifier too, so
             // `a{3}?` is `(?:a{3})?`
             let greedy_only = swapped || (fixed && self.flag(FLAG_ONIGURUMA_MODE));
-            let lazy = !greedy_only && ix < self.re.len() && self.re.as_bytes()[ix] == b'?';
+            let lazy = !greedy_only
+                && modifier_allowed
+                && ix < self.re.len()
+                && self.re.as_bytes()[ix] == b'?';
             if lazy {
                 ix += 1;
             }
@@ -226,7 +233,11 @@ impl<'a> Parser<'a> {
                 if swapped {
                     (lo, hi) = (hi, lo);
                     atomic_group = true;
-                } else if !user_specified && ix < self.re.len() && self.re.as_bytes()[ix] == b'+' {
+                } else if !user_specified
+                    && modifier_allowed
+                    && ix < self.re.len()
+                    && self.re.as_bytes()[ix] == b'+'
+                {
                     // Oniguruma reads a `+` after a lazy quantifier as another
                     // quantifier, so `a*?+` is `(?:a*?)+`. Reject it instead of
                     // silently making the lazy repeat possessive. A skipped `(?:)`
@@ -3945,6 +3956,50 @@ mod tests {
             }))
         );
         assert_eq!(p("a*?+"), Expr::AtomicGroup(Box::new(lazy(0, usize::MAX))));
+    }
+
+    #[test]
+    fn whitespace_before_repeat_modifier_oniguruma_mode() {
+        // Oniguruma only reads a `?` or `+` right after a quantifier as a modifier,
+        // so after whitespace or a comment it is another quantifier
+        let cases = [
+            ("(?x)a* ?", "(?:a*)?"),
+            ("(?x)a+ ?", "(?:a+)?"),
+            ("(?x)a? ?", "(?:a?)?"),
+            ("(?x)a{1,2} ?", "(?:a{1,2})?"),
+            ("(?x)a* +", "(?:a*)+"),
+            ("(?x)a+ +", "(?:a+)+"),
+            ("(?x)a*? +", "(?:a*?)+"),
+            ("(?x)a*#c\n?", "(?:a*)?"),
+            ("a*(?#c)?", "(?:a*)?"),
+            ("a+(?#c)+", "(?:a+)+"),
+        ];
+        for (re, expected) in cases {
+            assert_eq!(
+                parse_oniguruma(re).unwrap(),
+                parse_oniguruma(expected).unwrap(),
+                "{:?}",
+                re
+            );
+        }
+
+        let star = |greedy| Expr::Repeat {
+            child: Box::new(make_literal("a")),
+            lo: 0,
+            hi: usize::MAX,
+            greedy,
+        };
+        // Whitespace before the quantifier is still ignored
+        assert_eq!(parse_oniguruma("(?x)a *?").unwrap(), star(false));
+        assert_eq!(
+            parse_oniguruma("(?x)a *+").unwrap(),
+            Expr::AtomicGroup(Box::new(star(true)))
+        );
+
+        // Without Oniguruma mode it is still a modifier
+        assert_eq!(p("(?x)a* ?"), star(false));
+        assert_eq!(p("a*(?#c)?"), star(false));
+        assert_eq!(p("(?x)a* +"), Expr::AtomicGroup(Box::new(star(true))));
     }
 
     #[test]

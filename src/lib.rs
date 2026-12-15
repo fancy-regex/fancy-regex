@@ -1087,6 +1087,11 @@ impl RegexOptionsBuilder {
     /// `(?:x*?)+` there. That isn't supported yet, so in Oniguruma mode `x*?+` is a parse error;
     /// write `(?:x*?)+` instead. Outside Oniguruma mode it makes the lazy `x*?` possessive.
     ///
+    /// Whitespace and comments between a quantifier and a `?` or `+` modifier are normally
+    /// skipped, so `(?x)x* ?` is lazy. Oniguruma only reads the modifier right after the
+    /// quantifier, so in Oniguruma mode it is another repeat there, and `(?x)x* ?` is
+    /// equivalent to `(?:x*)?`.
+    ///
     /// # Empty interval
     ///
     /// `fancy-regex` normally treats `x{,}` as `x{0,}`. Oniguruma requires at least one of
