@@ -288,6 +288,9 @@ impl<'a> Parser<'a> {
             let mut depth = depth;
             let mut adjacent = 0;
             loop {
+                // Whitespace or a comment after a lazy or possessive modifier is
+                // skipped here, so that it isn't counted as another quantifier
+                ix = self.optional_whitespace(ix)?;
                 let before = ix;
                 // Pass the start of the piece, so that a quantifier after a dropped
                 // `(?:)` repeat is dropped too instead of having nothing to target
@@ -4000,6 +4003,34 @@ mod tests {
         assert_eq!(p("(?x)a* ?"), star(false));
         assert_eq!(p("a*(?#c)?"), star(false));
         assert_eq!(p("(?x)a* +"), Expr::AtomicGroup(Box::new(star(true))));
+    }
+
+    #[test]
+    fn whitespace_after_repeat_modifier_oniguruma_mode() {
+        // Whitespace or a comment after a lazy or possessive modifier isn't
+        // another quantifier, so it doesn't count against the adjacent quantifier limit
+        let cases = [
+            ("(?x)a{1}{1}{1}{1}*? b", "a{1}{1}{1}{1}*?b"),
+            ("(?x)a{1}{1}{1}{1}*+ b", "a{1}{1}{1}{1}*+b"),
+            ("(?x)a{1}{1}{1}{1}{1,2}? b", "a{1}{1}{1}{1}{1,2}?b"),
+            ("(?x)a{1}{1}{1}{1}*?#c\nb", "a{1}{1}{1}{1}*?b"),
+            ("a{1}{1}{1}{1}*?(?#c)b", "a{1}{1}{1}{1}*?b"),
+            ("(?x)a{1}{1}{1}{1}*? ", "a{1}{1}{1}{1}*?"),
+        ];
+        for (re, expected) in cases {
+            assert_eq!(
+                parse_oniguruma(re).unwrap(),
+                parse_oniguruma(expected).unwrap(),
+                "{:?}",
+                re
+            );
+        }
+
+        // A quantifier after the whitespace still counts
+        assert_error_oniguruma(
+            "(?x)a{1}{1}{1}{1}*? ?",
+            "Parsing error at position 21: Pattern too deeply nested",
+        );
     }
 
     #[test]
