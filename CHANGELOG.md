@@ -17,6 +17,7 @@ with the exception that 0.x versions can break between minor versions.
 - In Oniguruma mode, a flag before a `|` counts as where the alternative branches begin i.e. `a(?i)b|c` matches `aC` (#348)
 - In Oniguruma mode, whitespace or a comment inside an interval, like `(?x)a{1, 2}` or `a{1(?#c),2}`, now makes the `{` literal text, as in Oniguruma. It used to be skipped, so `(?x)a{1, 2}` was a repeat that matched `aa` instead of the literal text `a{1,2}`. Without Oniguruma mode it is unchanged.
 - In Oniguruma mode, a `?` or `+` after whitespace or a comment following a quantifier, like `(?x)a* ?` or `a*(?#c)?`, is now another quantifier, as in Oniguruma. It used to be read as a lazy or possessive modifier, so `(?x)a* ?` matched an empty string instead of `aa` in `aa`. Without Oniguruma mode it is unchanged.
+- In Oniguruma mode, whitespace or a comment after a lazy or possessive quantifier, like `(?x)a{1}{1}{1}{1}*? b`, no longer counts as another quantifier towards the limit on adjacent quantifiers. It used to make such a pattern fail with "Pattern too deeply nested", while `a{1}{1}{1}{1}*?b` was accepted.
 - A case-insensitive backreference now matches a character whose simple case fold has a different length in UTF-8 than the captured one, like `(?i)(.)\1` on `K\u{212A}` (KELVIN SIGN), `s\u{17F}` (LONG S) or `ß\u{1E9E}`. It used to compare a window of the captured text's length in bytes, so these failed to match. (#350)
 
 ## [0.21.0] - 2026-12-03
