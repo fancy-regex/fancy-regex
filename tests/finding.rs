@@ -26,6 +26,13 @@ fn find_fancy_case_insensitive() {
 }
 
 #[test]
+fn star_around_lazy_repeat() {
+    assert_eq!(find(r"(a+?)*", "aaaa"), Some((0, 4)));
+    assert_eq!(find(r"(?:(?:a+?)?)*", "aaaa"), Some((0, 4)));
+    assert_eq!(find(r"(\w+?)*", "abc def"), Some((0, 3)));
+}
+
+#[test]
 fn lookahead_grouping_single_expression() {
     // These would fail if the delegate expression was `^x|a` (if we didn't
     // group as `^(?:x|a)`).
