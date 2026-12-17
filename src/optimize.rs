@@ -715,12 +715,14 @@ fn compose_repeat(child: Box<Expr>, result_kind: QuantifierKind) -> Expr {
 /// Checks whether `(expr)*` is equivalent to `(expr)?`, i.e. whether the language
 /// of `expr` is closed under concatenation (L(expr)·L(expr) ⊆ L(expr)).
 ///
-/// This is true for unbounded repeats (`X+` and `X*`) and `Empty`, but not for
-/// bounded repeats like `X?` (where two iterations can match `X{2}` which a single
-/// iteration cannot) or for simple atoms like a `Literal`.
+/// This is true for greedy unbounded repeats (`X+` and `X*`) and `Empty`, but not
+/// for bounded repeats like `X?` (where two iterations can match `X{2}` which a single
+/// iteration cannot) or for simple atoms like a `Literal`. Lazy repeats are excluded
+/// too: a single `X+?` iteration stops as early as it can, so `(X+?)*` matches more
+/// than `(X+?)?`.
 fn is_self_absorbing(expr: &Expr) -> bool {
     match expr {
-        Expr::Repeat { hi, .. } => *hi == usize::MAX,
+        Expr::Repeat { hi, greedy, .. } => *greedy && *hi == usize::MAX,
         Expr::Group(inner) => is_self_absorbing(inner.as_ref()),
         Expr::Empty => true,
         _ => false,
@@ -1264,6 +1266,14 @@ mod tests {
         // Even without backreferences, * is NOT downgraded to ? because
         // (x?)* = x* ≠ (x?)? = x? (they match different strings).
         assert_eq!(optimized_pattern(r"(x?){0,}"), "(x?)*");
+    }
+
+    #[test]
+    fn lazy_repeat_not_downgraded() {
+        // x+? stops after one x, so the outer * is what extends the match:
+        // (x+?)* matches "xxx" but (x+?)? only matches "x".
+        assert_eq!(optimized_pattern(r"(x+?){0,}"), "(x+?)*");
+        assert_eq!(optimized_pattern(r"(?:(?:x+?)?){0,}"), "(?:x+?)*");
     }
 
     #[test]
