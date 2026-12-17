@@ -342,6 +342,30 @@ fn bytes_unicode_bytes_hard_mode_unanchored_skips_codepoints() {
     assert!(re.is_match("éab".as_bytes()).unwrap());
 }
 
+/// A truncated UTF-8 sequence at the end of the haystack must not advance the VM
+/// past the end of the haystack.
+#[test]
+fn bytes_unicode_bytes_truncated_utf8_at_end_does_not_panic() {
+    let match_unicode_bytes = |re: &str, text: &[u8]| {
+        RegexBuilder::new(re)
+            .bytes_mode(BytesMode::UnicodeBytes)
+            .build()
+            .unwrap()
+            .is_match(text)
+            .unwrap()
+    };
+    // Backref slices the haystack at the VM position.
+    assert!(!match_unicode_bytes(r"(.)\1", b"\xf0"));
+    assert!(!match_unicode_bytes(r"(.)\1", b"a\xe2\x82"));
+    // Absent operator passes the VM position to the delegate as a span.
+    assert!(match_unicode_bytes(r"(?~ab)", b"\xf0"));
+    // `\Z` inspects the haystack at the VM position, and the unanchored preamble
+    // advances over the truncated sequence. The delegated `.` does not match
+    // invalid UTF-8, so these must fail cleanly rather than panic.
+    assert!(!match_unicode_bytes(r"(?>.)\Z", b"\xf0"));
+    assert!(!match_unicode_bytes(r"(?>.)\Z", b"a\xf0\x9f"));
+}
+
 /// In UnicodeBytes mode, GoBack should retreat by codepoint, not by byte.
 #[test]
 fn bytes_unicode_bytes_hard_mode_lookbehind_goback() {
