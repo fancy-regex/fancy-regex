@@ -1,3 +1,4 @@
+use alloc::vec::Vec;
 use regex_syntax::hir::{Class, ClassUnicode, ClassUnicodeRange, Hir, HirKind};
 
 use crate::optimize::{optimize, OptimizeOptions};
@@ -330,6 +331,230 @@ pub(crate) fn byte_set_from_compile_options(
     match fancy_start(expr, &mut hir_ctx) {
         Start::Definite(set) if !set.is_empty() => Some(set),
         _ => None,
+    }
+}
+
+/// A conservative over-approximation of bytes that can appear in a match of
+/// `expr`, used to prove that shrinking a variable-size repeat cannot produce a
+/// byte the next element could consume.
+pub(crate) fn possible_match_bytes_from_compile_options(
+    expr: &Expr,
+    options: &crate::CompileOptions,
+) -> Option<ByteSet> {
+    let mut hir_ctx = HirCtx::new(
+        options.unicode,
+        matches!(options.bytes_mode, crate::BytesMode::Unicode),
+    );
+    possible_bytes(expr, &mut hir_ctx)
+}
+
+/// Extracts all Unicode character class ranges from an expression, if it is
+/// composed solely of character classes (possibly wrapped in concat/alt/group/
+/// repeat). Returns `None` for expressions we can't analyze at the char level
+/// (literals, anchors, any, etc.) or when case folding is involved.
+fn expr_class_ranges(expr: &Expr, ctx: &mut HirCtx) -> Option<Vec<ClassUnicodeRange>> {
+    match expr {
+        Expr::Delegate {
+            inner,
+            casei: false,
+        } => {
+            let hir = parse_fragment(inner, ctx)?;
+            match hir.kind() {
+                HirKind::Class(Class::Unicode(cls)) => {
+                    Some(cls.ranges().into_iter().cloned().collect::<Vec<_>>())
+                }
+                _ => None,
+            }
+        }
+        Expr::Concat(children) | Expr::Alt(children) => {
+            let mut ranges = Vec::new();
+            for child in children {
+                ranges.extend(expr_class_ranges(child, ctx)?);
+            }
+            Some(ranges)
+        }
+        Expr::Group(child) => expr_class_ranges(child, ctx),
+        Expr::AtomicGroup(child) => expr_class_ranges(child, ctx),
+        Expr::Repeat { child, .. } => expr_class_ranges(child, ctx),
+        _ => None,
+    }
+}
+
+/// Whether two sets of Unicode character class ranges are disjoint at the
+/// character level (case-sensitive).
+fn class_ranges_disjoint(a: &[ClassUnicodeRange], b: &[ClassUnicodeRange]) -> bool {
+    a.iter().all(|ra| {
+        b.iter()
+            .all(|rb| ra.end() < rb.start() || rb.end() < ra.start())
+    })
+}
+
+/// Whether two expressions are provably disjoint at the Unicode character
+/// level. Returns `Some(true)` if no character can be matched by both,
+/// `Some(false)` if they definitely share a character, `None` if the
+/// expressions can't be analyzed at this level (literals, anchors, case
+/// folding, etc.).
+///
+/// This is strictly more precise than lead-byte sets: `\w` and `\s` share
+/// lead byte `0xC2` but no actual characters.
+pub(crate) fn char_classes_disjoint(
+    a: &Expr,
+    b: &Expr,
+    options: &crate::CompileOptions,
+) -> Option<bool> {
+    let mut ctx_a = HirCtx::new(
+        options.unicode,
+        matches!(options.bytes_mode, crate::BytesMode::Unicode),
+    );
+    let mut ctx_b = HirCtx::new(
+        options.unicode,
+        matches!(options.bytes_mode, crate::BytesMode::Unicode),
+    );
+    let ranges_a = expr_class_ranges(a, &mut ctx_a)?;
+    let ranges_b = expr_class_ranges(b, &mut ctx_b)?;
+    Some(class_ranges_disjoint(&ranges_a, &ranges_b))
+}
+
+fn possible_bytes(expr: &Expr, ctx: &mut HirCtx) -> Option<ByteSet> {
+    match expr {
+        Expr::Empty
+        | Expr::Assertion(_)
+        | Expr::KeepOut
+        | Expr::ContinueFromPreviousMatchEnd
+        | Expr::LookAround(_, _) => Some(ByteSet::default()),
+        Expr::Any { newline: true, .. } => {
+            // '.' includes newline; be conservative.
+            None
+        }
+        Expr::Any { newline: false, .. } => None,
+        Expr::Literal { val, casei } => {
+            let mut set = ByteSet::default();
+            for c in val.chars() {
+                if !c.is_ascii() {
+                    // Non-ASCII UTF-8 chars produce multi-byte sequences; our
+                    // byte-set logic is lead-byte oriented, so bail to stay sound.
+                    return None;
+                }
+                if !insert_class(&mut set, char_class(c), *casei) {
+                    return None;
+                }
+            }
+            Some(set)
+        }
+        Expr::LiteralBytes { bytes } => {
+            let mut set = ByteSet::default();
+            for &b in bytes {
+                set.insert(b);
+            }
+            Some(set)
+        }
+        Expr::Delegate { inner, casei } => {
+            let hir = parse_fragment(inner, ctx)?;
+            possible_bytes_hir(&hir, *casei)
+        }
+        Expr::Concat(children) | Expr::Alt(children) => {
+            let mut set = ByteSet::default();
+            for c in children {
+                let child = possible_bytes(c, ctx)?;
+                set.union(&child);
+            }
+            Some(set)
+        }
+        Expr::Group(child) => possible_bytes(child, ctx),
+        Expr::AtomicGroup(child) => possible_bytes(child, ctx),
+        Expr::Repeat { child, .. } => possible_bytes(child, ctx),
+        Expr::GeneralNewline { .. } => {
+            let mut set = ByteSet::default();
+            set.insert(b'\r');
+            set.insert(b'\n');
+            // Also covers \x0B, \x0C, \x85, U+2028, U+2029 lead bytes in UTF-8 mode.
+            // Conservative: bail for UTF-8 to avoid missing lead bytes.
+            if ctx.utf8() {
+                return None;
+            }
+            Some(set)
+        }
+        _ => None,
+    }
+}
+
+fn possible_bytes_hir(expr: &Hir, casei: bool) -> Option<ByteSet> {
+    match expr.kind() {
+        HirKind::Empty | HirKind::Look(_) => Some(ByteSet::default()),
+        HirKind::Literal(l) => {
+            let mut set = ByteSet::default();
+            if casei {
+                let s = core::str::from_utf8(&l.0).ok()?;
+                for c in s.chars() {
+                    if !insert_class(&mut set, char_class(c), true) {
+                        return None;
+                    }
+                }
+            } else {
+                for &b in l.0.iter() {
+                    set.insert(b);
+                }
+            }
+            Some(set)
+        }
+        HirKind::Class(class) => {
+            let mut set = ByteSet::default();
+            match class {
+                Class::Unicode(cls) => {
+                    let folded;
+                    let cls = if casei {
+                        let mut cls = cls.clone();
+                        if cls.try_case_fold_simple().is_err() {
+                            return None;
+                        }
+                        folded = cls;
+                        &folded
+                    } else {
+                        cls
+                    };
+                    for r in cls.ranges() {
+                        if r.start().is_ascii() {
+                            let end = r.end().min('\x7F') as u8;
+                            for b in (r.start() as u8)..=end {
+                                set.insert(b);
+                            }
+                        }
+                        if !r.end().is_ascii() {
+                            // Non-ascii UTF-8 lead bytes / continuation bytes are not
+                            // representable as "byte can appear at start of next atom"
+                            // in a way that's useful here; bail conservatively.
+                            return None;
+                        }
+                    }
+                }
+                Class::Bytes(cls) => {
+                    for r in cls.ranges() {
+                        for b in r.start()..=r.end() {
+                            set.insert(b);
+                            if casei && b.is_ascii_alphabetic() {
+                                set.insert(b.to_ascii_uppercase());
+                                set.insert(b.to_ascii_lowercase());
+                            }
+                        }
+                    }
+                }
+            }
+            if set.is_empty() {
+                None
+            } else {
+                Some(set)
+            }
+        }
+        HirKind::Capture(c) => possible_bytes_hir(&c.sub, casei),
+        HirKind::Repetition(r) => possible_bytes_hir(&r.sub, casei),
+        HirKind::Concat(c) | HirKind::Alternation(c) => {
+            let mut set = ByteSet::default();
+            for e in c {
+                let child = possible_bytes_hir(e, casei)?;
+                set.union(&child);
+            }
+            Some(set)
+        }
     }
 }
 
@@ -684,6 +909,7 @@ mod tests {
         assert!(small.is_subset(&big));
         assert!(!big.is_subset(&small));
         assert!(!other.is_subset(&big));
+        assert!(!other.is_disjoint(&big));
 
         let mut intersection = big;
         intersection.intersection(&other);
@@ -692,5 +918,45 @@ mod tests {
         let mut union = small;
         union.union(&other);
         assert_eq!(union, set(&[0, 70, 140, 210]));
+    }
+
+    #[test]
+    fn char_classes_disjoint_w_and_s() {
+        use crate::CompileOptions;
+        let tree_a = Expr::parse_tree_with_flags(r"\w", Default::default()).unwrap();
+        let tree_b = Expr::parse_tree_with_flags(r"\s", Default::default()).unwrap();
+        assert!(
+            char_classes_disjoint(&tree_a.expr, &tree_b.expr, &CompileOptions::default()).unwrap()
+        );
+    }
+
+    #[test]
+    fn char_classes_disjoint_w_and_w_not_disjoint() {
+        use crate::CompileOptions;
+        let tree_a = Expr::parse_tree_with_flags(r"\w", Default::default()).unwrap();
+        let tree_b = Expr::parse_tree_with_flags(r"\w", Default::default()).unwrap();
+        assert!(
+            !char_classes_disjoint(&tree_a.expr, &tree_b.expr, &CompileOptions::default()).unwrap()
+        );
+    }
+
+    #[test]
+    fn char_classes_disjoint_w_and_d_not_disjoint() {
+        use crate::CompileOptions;
+        let tree_a = Expr::parse_tree_with_flags(r"\w", Default::default()).unwrap();
+        let tree_b = Expr::parse_tree_with_flags(r"\d", Default::default()).unwrap();
+        assert!(
+            !char_classes_disjoint(&tree_a.expr, &tree_b.expr, &CompileOptions::default()).unwrap()
+        );
+    }
+
+    #[test]
+    fn char_classes_disjoint_complex_returns_none() {
+        use crate::CompileOptions;
+        let tree_a = Expr::parse_tree_with_flags(r"a", Default::default()).unwrap();
+        let tree_b = Expr::parse_tree_with_flags(r"\s", Default::default()).unwrap();
+        assert!(
+            char_classes_disjoint(&tree_a.expr, &tree_b.expr, &CompileOptions::default()).is_none()
+        );
     }
 }
