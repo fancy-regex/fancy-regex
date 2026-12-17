@@ -1,3 +1,4 @@
+use alloc::vec::Vec;
 use regex_syntax::hir::{Class, ClassUnicode, ClassUnicodeRange, Hir, HirKind};
 
 use crate::optimize::{optimize, OptimizeOptions};
@@ -345,6 +346,73 @@ pub(crate) fn possible_match_bytes_from_compile_options(
         matches!(options.bytes_mode, crate::BytesMode::Unicode),
     );
     possible_bytes(expr, &mut hir_ctx)
+}
+
+/// Extracts all Unicode character class ranges from an expression, if it is
+/// composed solely of character classes (possibly wrapped in concat/alt/group/
+/// repeat). Returns `None` for expressions we can't analyze at the char level
+/// (literals, anchors, any, etc.) or when case folding is involved.
+fn expr_class_ranges(expr: &Expr, ctx: &mut HirCtx) -> Option<Vec<ClassUnicodeRange>> {
+    match expr {
+        Expr::Delegate {
+            inner,
+            casei: false,
+        } => {
+            let hir = parse_fragment(inner, ctx)?;
+            match hir.kind() {
+                HirKind::Class(Class::Unicode(cls)) => {
+                    Some(cls.ranges().into_iter().cloned().collect::<Vec<_>>())
+                }
+                _ => None,
+            }
+        }
+        Expr::Concat(children) | Expr::Alt(children) => {
+            let mut ranges = Vec::new();
+            for child in children {
+                ranges.extend(expr_class_ranges(child, ctx)?);
+            }
+            Some(ranges)
+        }
+        Expr::Group(child) => expr_class_ranges(child, ctx),
+        Expr::AtomicGroup(child) => expr_class_ranges(child, ctx),
+        Expr::Repeat { child, .. } => expr_class_ranges(child, ctx),
+        _ => None,
+    }
+}
+
+/// Whether two sets of Unicode character class ranges are disjoint at the
+/// character level (case-sensitive).
+fn class_ranges_disjoint(a: &[ClassUnicodeRange], b: &[ClassUnicodeRange]) -> bool {
+    a.iter().all(|ra| {
+        b.iter()
+            .all(|rb| ra.end() < rb.start() || rb.end() < ra.start())
+    })
+}
+
+/// Whether two expressions are provably disjoint at the Unicode character
+/// level. Returns `Some(true)` if no character can be matched by both,
+/// `Some(false)` if they definitely share a character, `None` if the
+/// expressions can't be analyzed at this level (literals, anchors, case
+/// folding, etc.).
+///
+/// This is strictly more precise than lead-byte sets: `\w` and `\s` share
+/// lead byte `0xC2` but no actual characters.
+pub(crate) fn char_classes_disjoint(
+    a: &Expr,
+    b: &Expr,
+    options: &crate::CompileOptions,
+) -> Option<bool> {
+    let mut ctx_a = HirCtx::new(
+        options.unicode,
+        matches!(options.bytes_mode, crate::BytesMode::Unicode),
+    );
+    let mut ctx_b = HirCtx::new(
+        options.unicode,
+        matches!(options.bytes_mode, crate::BytesMode::Unicode),
+    );
+    let ranges_a = expr_class_ranges(a, &mut ctx_a)?;
+    let ranges_b = expr_class_ranges(b, &mut ctx_b)?;
+    Some(class_ranges_disjoint(&ranges_a, &ranges_b))
 }
 
 fn possible_bytes(expr: &Expr, ctx: &mut HirCtx) -> Option<ByteSet> {
@@ -841,6 +909,7 @@ mod tests {
         assert!(small.is_subset(&big));
         assert!(!big.is_subset(&small));
         assert!(!other.is_subset(&big));
+        assert!(!other.is_disjoint(&big));
 
         let mut intersection = big;
         intersection.intersection(&other);
@@ -849,5 +918,45 @@ mod tests {
         let mut union = small;
         union.union(&other);
         assert_eq!(union, set(&[0, 70, 140, 210]));
+    }
+
+    #[test]
+    fn char_classes_disjoint_w_and_s() {
+        use crate::CompileOptions;
+        let tree_a = Expr::parse_tree_with_flags(r"\w", Default::default()).unwrap();
+        let tree_b = Expr::parse_tree_with_flags(r"\s", Default::default()).unwrap();
+        assert!(
+            char_classes_disjoint(&tree_a.expr, &tree_b.expr, &CompileOptions::default()).unwrap()
+        );
+    }
+
+    #[test]
+    fn char_classes_disjoint_w_and_w_not_disjoint() {
+        use crate::CompileOptions;
+        let tree_a = Expr::parse_tree_with_flags(r"\w", Default::default()).unwrap();
+        let tree_b = Expr::parse_tree_with_flags(r"\w", Default::default()).unwrap();
+        assert!(
+            !char_classes_disjoint(&tree_a.expr, &tree_b.expr, &CompileOptions::default()).unwrap()
+        );
+    }
+
+    #[test]
+    fn char_classes_disjoint_w_and_d_not_disjoint() {
+        use crate::CompileOptions;
+        let tree_a = Expr::parse_tree_with_flags(r"\w", Default::default()).unwrap();
+        let tree_b = Expr::parse_tree_with_flags(r"\d", Default::default()).unwrap();
+        assert!(
+            !char_classes_disjoint(&tree_a.expr, &tree_b.expr, &CompileOptions::default()).unwrap()
+        );
+    }
+
+    #[test]
+    fn char_classes_disjoint_complex_returns_none() {
+        use crate::CompileOptions;
+        let tree_a = Expr::parse_tree_with_flags(r"a", Default::default()).unwrap();
+        let tree_b = Expr::parse_tree_with_flags(r"\s", Default::default()).unwrap();
+        assert!(
+            char_classes_disjoint(&tree_a.expr, &tree_b.expr, &CompileOptions::default()).is_none()
+        );
     }
 }

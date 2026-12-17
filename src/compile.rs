@@ -657,10 +657,8 @@ impl<'a> Compiler<'a> {
         let hard_children = &info.children[prefix_end..suffix_begin];
         for (i, child) in hard_children.iter().enumerate() {
             let next = hard_children.get(i + 1);
-            if hard && next.map_or(false, |n| self.can_atomicize_repeat_before(child, n)) {
-                self.b.add(Insn::BeginAtomic)?;
+            if hard && next.map_or(false, |n| self.can_compile_repeat_nonbacktracking(child, n)) {
                 self.visit(child, false)?;
-                self.b.add(Insn::EndAtomic)?;
             } else {
                 self.visit(child, true)?;
             }
@@ -669,7 +667,13 @@ impl<'a> Compiler<'a> {
         self.compile_delegates(&info.children[suffix_begin..])
     }
 
-    fn can_atomicize_repeat_before(&self, child: &Info<'_>, next: &Info<'_>) -> bool {
+    /// Whether a greedy repeat can be compiled as a non-backtracking `ClassSeq`
+    /// (or similar single instruction) instead of a `CharClass + Split` loop.
+    ///
+    /// This is safe when the repeat's atom and the next element are disjoint
+    /// at the character level, so no backtracking into the repeat is ever
+    /// needed to make the overall match succeed.
+    fn can_compile_repeat_nonbacktracking(&self, child: &Info<'_>, next: &Info<'_>) -> bool {
         let Expr::Repeat { greedy, .. } = child.expr else {
             return false;
         };
@@ -677,8 +681,8 @@ impl<'a> Compiler<'a> {
             return false;
         }
         let repeat_child = &child.children[0];
-        // An atomic repeat can't backtrack into its last iteration either, so
-        // it must not produce an observably different match: an atom that sets
+        // A non-backtracking repeat can't backtrack into its last iteration,
+        // so it must not produce an observably different match: an atom that sets
         // capture groups (also through a subroutine call) could set them
         // another way, which a later backreference or conditional sees.
         if repeat_child.min_size == 0
@@ -694,6 +698,15 @@ impl<'a> Compiler<'a> {
         else {
             return false;
         };
+        // Char-level disjointness is strictly more precise than lead-byte sets:
+        // \w and \s share lead byte 0xC2 but no actual characters.
+        if let Some(disjoint) =
+            crate::byte_set::char_classes_disjoint(repeat_child.expr, next.expr, &self.options)
+        {
+            if disjoint {
+                return true;
+            }
+        }
         // If the atom is const-size with no captures, internal backtracking can
         // only change the matched content at the same length; it can't give
         // characters back to the next element. Only the repeat boundary matters.
@@ -2239,6 +2252,78 @@ mod tests {
         assert_eq!(prog.len(), 2, "prog: {:?}", prog);
         assert_class_seq_capture_insn(&prog[0], r"(a)?a", Some(CaptureGroupRange(0, 1)));
         assert_matches!(prog[1], End);
+    }
+
+    #[test]
+    fn class_seq_optimizes_repeat_before_disjoint_repeat_in_hard_context() {
+        // Inside a lookbehind (hard context), \s+ before \w+ can use ClassSeq
+        // because they're disjoint at char level.
+        let prog = compile_prog_forced_hard(r"(?<=x)\s+\w+");
+        assert_eq!(prog.len(), 6, "prog: {:?}", prog);
+        assert_matches!(prog[0], Save(0));
+        assert_matches!(prog[1], GoBack(1));
+        assert_matches!(prog[2], Lit(ref l) if l == "x");
+        assert_matches!(prog[3], Restore(0));
+        assert_class_seq_insn(&prog[4], r"\s+\w+");
+        assert_matches!(prog[5], End);
+    }
+
+    #[test]
+    fn class_seq_not_optimized_for_overlapping_repeat_in_trailing_hard_context() {
+        // Inside lookbehind, \s+ before \s - overlapping, so no ClassSeq
+        let prog = compile_prog_forced_hard(r"(?<=x)\s+\s");
+        assert_eq!(prog.len(), 6, "prog: {:?}", prog);
+
+        assert_matches!(prog[0], Save(0));
+        assert_matches!(prog[1], GoBack(1));
+        assert_matches!(prog[2], Lit(ref l) if l == "x");
+        assert_matches!(prog[3], Restore(0));
+        // Should be delegate for overlapping \s+\s
+        assert_delegate_insn(&prog[4], r"\s+\s", None);
+        assert_matches!(prog[5], End);
+    }
+
+    #[test]
+    fn class_seq_not_optimized_for_overlapping_repeat_in_hard_context() {
+        // Inside lookbehind, \s+ before \s - overlapping, so no ClassSeq
+        let prog = compile_prog_forced_hard(r"(?<=x)\s+\s(?!foo)");
+        assert_eq!(prog.len(), 11, "prog: {:?}", prog);
+        assert_matches!(prog[0], Save(0));
+        assert_matches!(prog[1], GoBack(1));
+        assert_matches!(prog[2], Lit(ref l) if l == "x");
+        assert_matches!(prog[3], Restore(0));
+        // Should be delegate for overlapping \s+\s
+        assert_char_class_insn(&prog[4], r"\s");
+        assert_matches!(prog[5], Split(4, 6));
+        assert_char_class_insn(&prog[6], r"\s");
+        assert_matches!(prog[7], Split(8, 10));
+        assert_matches!(prog[8], Lit(ref l) if l == "foo");
+        assert_matches!(prog[9], FailNegativeLookAround);
+        assert_matches!(prog[10], End);
+    }
+
+    #[test]
+    fn class_seq_not_optimized_when_negative_lookbehind_follows() {
+        // \s+\w+ but followed by negative lookbehind (?<!foo) - can't optimize
+        // because backtracking into \w+ might be needed to satisfy lookbehind.
+        let prog = compile_prog_forced_hard(r"(?<=x)\s+\w+(?<!foo)");
+        assert_eq!(prog.len(), 13, "prog: {:?}", prog);
+        assert_matches!(prog[0], Save(0));
+        assert_matches!(prog[1], GoBack(1));
+        assert_matches!(prog[2], Lit(ref l) if l == "x");
+        assert_matches!(prog[3], Restore(0));
+        // \s+ as backtracking loop
+        assert_char_class_insn(&prog[4], r"\s");
+        assert_matches!(prog[5], Split(4, 6));
+        // \w+ as backtracking loop
+        assert_char_class_insn(&prog[6], r"\w");
+        assert_matches!(prog[7], Split(6, 8));
+        // negative lookbehind
+        assert_matches!(prog[8], Split(9, 12));
+        assert_matches!(prog[9], GoBack(3));
+        assert_matches!(prog[10], Lit(ref l) if l == "foo");
+        assert_matches!(prog[11], FailNegativeLookAround);
+        assert_matches!(prog[12], End);
     }
 
     #[cfg(feature = "leftmost_longest")]
