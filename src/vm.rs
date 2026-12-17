@@ -1237,7 +1237,9 @@ impl State {
 }
 
 fn codepoint_len_at<S: HaystackInput + ?Sized>(s: &S, ix: usize) -> usize {
-    codepoint_len(s.as_bytes()[ix])
+    // In `UnicodeBytes` mode the haystack may end in a truncated UTF-8 sequence, so
+    // never step past its end.
+    codepoint_len(s.as_bytes()[ix]).min(s.len() - ix)
 }
 
 /// Returns the number of bytes to advance forward from `ix`, respecting the bytes mode.
