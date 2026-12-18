@@ -2102,6 +2102,7 @@ fn run_with<S: HaystackInput + ?Sized, T>(
                                     if inner.search_slots(&forward_input, inner_slots).is_some() {
                                         // Store capture group positions, ignoring any whose range is earlier than what has been stored already
                                         store_capture_groups(state, inner_slots, range, true);
+                                        ix = match_start;
                                     } else {
                                         break 'fail;
                                     }
