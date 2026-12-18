@@ -877,6 +877,26 @@ fn forward_reference_subroutine_capture_groups() {
 }
 
 #[test]
+fn lookbehind_subroutine_reentry_does_not_panic() {
+    let regex = common::regex(r"aa(a)(?<=\g<1>aa)\1");
+    assert!(regex.captures("aaa").unwrap().is_none());
+
+    let caps = assert_captures(regex.captures("aaaa"));
+    assert_eq!(caps.len(), 2);
+    assert_match(caps.get(0), "aaaa", 0, 4);
+    assert_match(caps.get(1), "a", 0, 1);
+}
+
+#[test]
+fn repeated_recursive_subroutine_capture_groups() {
+    let regex = common::regex(r"(a\g<1>?b)+");
+    let caps = assert_captures(regex.captures("abaabb"));
+    assert_eq!(caps.len(), 2);
+    assert_match(caps.get(0), "abaabb", 0, 6);
+    assert_match(caps.get(1), "aabb", 2, 6);
+}
+
+#[test]
 fn captures_easy() {
     let caps = common::assert_captures(r"(\d+)-(\d+)", "abc 123-456 def").unwrap();
     assert_eq!(caps.len(), 3);
