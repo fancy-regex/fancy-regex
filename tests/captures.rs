@@ -877,6 +877,20 @@ fn forward_reference_subroutine_capture_groups() {
 }
 
 #[test]
+#[cfg(feature = "variable-lookbehinds")]
+fn variable_lookbehind_captures_followed_by_earlier_assertion() {
+    let caps = captures(r"(?<=x(?=b)(b+))c", "xbbbc");
+    assert_eq!(caps.len(), 2);
+    assert_match(caps.get(0), "c", 4, 5);
+    assert_match(caps.get(1), "bbb", 1, 4);
+
+    let caps2 = captures(r"(?<=a+(?=b)(b))c", "aaabc");
+    assert_eq!(caps2.len(), 2);
+    assert_match(caps2.get(0), "c", 4, 5);
+    assert_match(caps2.get(1), "b", 3, 4);
+}
+
+#[test]
 fn captures_easy() {
     let caps = common::assert_captures(r"(\d+)-(\d+)", "abc 123-456 def").unwrap();
     assert_eq!(caps.len(), 3);
