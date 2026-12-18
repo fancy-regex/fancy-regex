@@ -1893,8 +1893,11 @@ fn run_with<S: HaystackInput + ?Sized, T>(
                     // i.e. execution is not currently inside this capture group
                     // or the end slot for that capture group is complete
                     // then we save the current position in the capture group start slot
-                    if state.get(start_slot) == usize::MAX || state.get(start_slot + 1) <= ix {
+                    // and clear the end slot so nested/re-entrant calls see it as open
+                    let (start, end) = (state.get(start_slot), state.get(start_slot + 1));
+                    if start == usize::MAX || end != usize::MAX {
                         state.save(start_slot, ix);
+                        state.save(start_slot + 1, usize::MAX);
                     }
                 }
                 Insn::SaveCaptureGroupStartKeepPrevious { group, previous } => {
