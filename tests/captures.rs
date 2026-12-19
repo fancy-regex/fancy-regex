@@ -155,6 +155,22 @@ fn nested_repeats_preserve_capture_numbering() {
 }
 
 #[test]
+fn optional_group_repeated_captures_last_iteration() {
+    // The group can match at most one character, so it can never capture "bb".
+    let captures = common::assert_captures(r"(b?)+", "bb").unwrap();
+    assert_match(captures.get(0), "bb", 0, 2);
+    assert_match(captures.get(1), "b", 1, 2);
+
+    // Same pattern with a lookahead, so it runs on the VM instead of being delegated.
+    let captures = common::assert_captures(r"(b?){1,}(?=c)", "bbc").unwrap();
+    assert_match(captures.get(0), "bb", 0, 2);
+    assert_match(captures.get(1), "b", 1, 2);
+
+    let captures = common::assert_captures(r"(?<x>[ab]?)+", "ab").unwrap();
+    assert_match(captures.get(1), "b", 1, 2);
+}
+
+#[test]
 fn backref_to_group_in_nested_repeat_sees_last_iteration() {
     let captures = common::assert_captures(r"(a+)+\1", "aaaa").unwrap();
     assert_match(captures.get(0), "aaaa", 0, 4);
