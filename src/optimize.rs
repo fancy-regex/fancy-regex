@@ -172,6 +172,11 @@ fn optimize_nested_repeats(expr: &mut Expr, backrefs: &BitSet, next_group: &mut 
                     // `(a+)+\1` on "aaaa" captures "a" (from 2..3), but `(a+)\1` captures "aa",
                     // and `^(?:(\d+)+,)\1$` would no longer match "12,2" at all.
                     None
+                } else if *inner_lo == 0 && *inner_hi == 1 {
+                    // `(x?)+` must not become `(x*)`: the group's capture is its last
+                    // iteration, which can only be a single `x`, but `(x*)` would capture
+                    // the whole run (`(b?)+` on "bb" captures "b", `(b*)` captures "bb").
+                    None
                 } else {
                     // Here we only optimize when outer_lo is > 0 (i.e. not Optional or ZeroOrMore)
                     // This is because, when the outer repeat is optional, the capture group can be
@@ -1116,8 +1121,15 @@ mod tests {
     }
 
     #[test]
-    fn nested_optional_plus_simplified() {
-        assert_eq!(optimized_pattern(r"(x?){1,}"), "(x*)");
+    fn nested_optional_plus_inside_group_not_simplified() {
+        // The group captures its last iteration, which is at most one `x`.
+        // Simplifying to (x*) would capture the whole run of `x`s.
+        assert_eq!(optimized_pattern(r"(x?){1,}"), "(x?)+");
+    }
+
+    #[test]
+    fn nested_optional_plus_without_group_simplified() {
+        assert_eq!(optimized_pattern(r"(?:x?){1,}"), "x*");
     }
 
     #[test]
