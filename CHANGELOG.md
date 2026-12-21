@@ -8,18 +8,23 @@ with the exception that 0.x versions can break between minor versions.
 
 ## [Unreleased]
 ### Added
-- Octal escapes in Oniguruma mode: `\0`, `\101` and `[\044-\047]`. A number like `\12` is still a backreference if that many capture groups have been opened before it.
+- Octal escapes in Oniguruma mode: `\0`, `\101` and `[\044-\047]`. A number like `\12` is still a backreference if that many capture groups have been opened before it. (#354)
 ### Changed
-- Optimize greedy repeats in hard concatenations when the repeated atom sets no capture groups, and its atom is disjoint from the next element's, avoiding unnecessary VM backtracking while preserving semantics. (#350)
-- Merge adjacent identical backreferences and subroutine calls during optimization (e.g. `\1\1\1` -> `\1{3}`; a subroutine call only merges into a fixed count before it, as in `\g<1>\g<1>?` -> `\g<1>{1,2}`, because a call can match in more than one way), reducing repeated subroutine inlining during compilation. Seek-pattern approximations are now built as normalized `Expr` trees with node-count-bounded inlining before stringification, avoiding large intermediate seek-pattern strings. (#344)
+- Optimize greedy repeats in hard concatenations when the repeated atom sets no capture groups, and its atom is disjoint from the next element's, avoiding unnecessary VM backtracking while preserving semantics. (#343, #352, #355)
+- Merge adjacent identical backreferences and subroutine calls during optimization (e.g. `\1\1\1` -> `\1{3}`; a subroutine call only merges into a fixed count before it, as in `\g<1>\g<1>?` -> `\g<1>{1,2}`, because a call can match in more than one way), reducing repeated subroutine inlining during compilation. Seek-pattern approximations are now built as normalized `Expr` trees with node-count-bounded inlining before stringification, avoiding large intermediate seek-pattern strings. (#344, #353)
 ### Fixed
 - A repeated capture group around an optional, like `(b?)+` or `(x?){1,}`, is no longer folded into `(b*)`. The group captures its last iteration, so `(b?)+` on `bb` now reports `b` for group 1 instead of `bb`. (#362)
 - A repeated capture group whose content is itself repeated, like `((?(1)a|b)+)+`, is no longer folded into a single iteration when a conditional checks it (or a group inside it). The conditional sees whether the group matched in an earlier iteration, so the fold changed results: `((?(1)a|b)+)+` matched only `b` in `baab` instead of `baa`. As with backreferences, such patterns now backtrack as written, so on long non-matching input they can hit the backtrack limit. (#346)
-- In Oniguruma mode, a flag before a `|` counts as where the alternative branches begin i.e. `a(?i)b|c` matches `aC` (#348)
-- In Oniguruma mode, whitespace or a comment inside an interval, like `(?x)a{1, 2}` or `a{1(?#c),2}`, now makes the `{` literal text, as in Oniguruma. It used to be skipped, so `(?x)a{1, 2}` was a repeat that matched `aa` instead of the literal text `a{1,2}`. Without Oniguruma mode it is unchanged.
-- In Oniguruma mode, a `?` or `+` after whitespace or a comment following a quantifier, like `(?x)a* ?` or `a*(?#c)?`, is now another quantifier, as in Oniguruma. It used to be read as a lazy or possessive modifier, so `(?x)a* ?` matched an empty string instead of `aa` in `aa`. Without Oniguruma mode it is unchanged.
-- In Oniguruma mode, whitespace or a comment after a lazy or possessive quantifier, like `(?x)a{1}{1}{1}{1}*? b`, no longer counts as another quantifier towards the limit on adjacent quantifiers. It used to make such a pattern fail with "Pattern too deeply nested", while `a{1}{1}{1}{1}*?b` was accepted.
-- A case-insensitive backreference now matches a character whose simple case fold has a different length in UTF-8 than the captured one, like `(?i)(.)\1` on `K\u{212A}` (KELVIN SIGN), `s\u{17F}` (LONG S) or `ß\u{1E9E}`. It used to compare a window of the captured text's length in bytes, so these failed to match. (#350)
+- A star around a lazy repeat, like `(a+?)*` or `(\w+?)*`, is no longer downgraded to an optional, so it can extend the match as the outer star intends instead of stopping at the first lazy iteration. (#358)
+- In Oniguruma mode, a flag before a `|` counts as where the alternative branches begin i.e. `a(?i)b|c` matches `aC`. (#348)
+- In Oniguruma mode, whitespace or a comment inside an interval, like `(?x)a{1, 2}` or `a{1(?#c),2}`, now makes the `{` literal text, as in Oniguruma. It used to be skipped, so `(?x)a{1, 2}` was a repeat that matched `aa` instead of the literal text `a{1,2}`. Without Oniguruma mode it is unchanged. (#349)
+- In Oniguruma mode, a `?` or `+` after whitespace or a comment following a quantifier, like `(?x)a* ?` or `a*(?#c)?`, is now another quantifier, as in Oniguruma. It used to be read as a lazy or possessive modifier, so `(?x)a* ?` matched an empty string instead of `aa` in `aa`. Without Oniguruma mode it is unchanged. (#356)
+- In Oniguruma mode, whitespace or a comment after a lazy or possessive quantifier, like `(?x)a{1}{1}{1}{1}*? b`, no longer counts as another quantifier towards the limit on adjacent quantifiers. It used to make such a pattern fail with "Pattern too deeply nested", while `a{1}{1}{1}{1}*?b` was accepted. (#357)
+- A case-insensitive backreference now matches a character whose simple case fold has a different length in UTF-8 than the captured one, like `(?i)(.)\1` on `K\u{212A}` (KELVIN SIGN), `s\u{17F}` (LONG S) or `ß\u{1E9E}`. It used to compare a window of the captured text's length in bytes, so these failed to match. (#351)
+- In `UnicodeBytes` mode, a truncated trailing UTF-8 sequence at the end of the haystack no longer advances past the end of the haystack and panics. (#359)
+- Re-entering a completed capture group in a lookbehind subroutine no longer leaves inverted capture bounds that could panic, and repeated recursive subroutines now restore the correct capture span. (#360)
+- A variable-length lookbehind whose capturing delegated suffix is followed by an earlier assertion now resumes lookbehind matching at the match start instead of the match end. (#361)
+- `RegexSet::find_input` no longer panics when the overlapping DFA returns an unexpected error; it now reports a runtime error instead.
 
 ## [0.21.0] - 2026-12-03
 ### Added
