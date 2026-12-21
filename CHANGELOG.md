@@ -8,6 +8,11 @@ with the exception that 0.x versions can break between minor versions.
 
 ## [Unreleased]
 ### Added
+### Changed
+### Fixed
+
+## [0.22.0] - 2026-12-21
+### Added
 - Octal escapes in Oniguruma mode: `\0`, `\101` and `[\044-\047]`. A number like `\12` is still a backreference if that many capture groups have been opened before it. (#354)
 ### Changed
 - Optimize greedy repeats in hard concatenations when the repeated atom sets no capture groups, and its atom is disjoint from the next element's, avoiding unnecessary VM backtracking while preserving semantics. (#343, #352, #355)
@@ -380,7 +385,8 @@ If you previously stored i.e. `Captures`, you would need to change the type to `
 ### Added
 - Initial release
 
-[Unreleased]: https://github.com/fancy-regex/fancy-regex/compare/0.21.0...HEAD
+[Unreleased]: https://github.com/fancy-regex/fancy-regex/compare/0.22.0...HEAD
+[0.22.0]: https://github.com/fancy-regex/fancy-regex/compare/0.21.0...0.22.0
 [0.21.0]: https://github.com/fancy-regex/fancy-regex/compare/0.20.2...0.21.0
 [0.20.2]: https://github.com/fancy-regex/fancy-regex/compare/0.20.1...0.20.2
 [0.20.1]: https://github.com/fancy-regex/fancy-regex/compare/0.20.0...0.20.1
