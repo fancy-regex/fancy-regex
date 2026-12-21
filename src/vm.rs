@@ -497,7 +497,7 @@ impl ClassSeqMatcher {
                 }
                 SeqElem::Lit(lit) => {
                     let end = pos + lit.len();
-                    if end > bytes.len() || &bytes[pos..end] != &lit[..] {
+                    if end > bytes.len() || bytes[pos..end] != lit[..] {
                         return None;
                     }
                     pos = end;

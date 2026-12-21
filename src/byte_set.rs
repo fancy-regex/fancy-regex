@@ -361,7 +361,7 @@ fn expr_class_ranges(expr: &Expr, ctx: &mut HirCtx) -> Option<Vec<ClassUnicodeRa
             let hir = parse_fragment(inner, ctx)?;
             match hir.kind() {
                 HirKind::Class(Class::Unicode(cls)) => {
-                    Some(cls.ranges().into_iter().cloned().collect::<Vec<_>>())
+                    Some(cls.ranges().iter().cloned().collect::<Vec<_>>())
                 }
                 _ => None,
             }
