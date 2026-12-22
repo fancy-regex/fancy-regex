@@ -866,6 +866,13 @@ fn self_recursive_capture_groups() {
 }
 
 #[test]
+fn recursive_call_backtracks_into_a_returned_capture() {
+    let caps = captures(r"^(?<c>(?<leaf>a|aa)|\(\g<c>\)|\[\g<c>\])$", "([aa])");
+    assert_match(caps.name("c"), "([aa])", 0, 6);
+    assert_match(caps.name("leaf"), "aa", 2, 4);
+}
+
+#[test]
 fn forward_reference_subroutine_capture_groups() {
     // Test that a subroutine call updates the capture group
     let captures = captures(r"\g<_B>\g<_B>|\zEND(?<_A>.a.)(?<_B>.b.)", "xbxyby");

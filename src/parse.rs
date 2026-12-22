@@ -269,10 +269,8 @@ impl<'a> Parser<'a> {
             // another `Expr::Repeat` (and `Expr::AtomicGroup` if a possessive
             // `+` modifier follows), increasing AST depth. We count them
             // against the parse recursion budget AND enforce a tighter
-            // per-piece cap, because the AST depth interacts multiplicatively
-            // with subroutine-call inlining (`\g<...>`) during compile and
-            // can otherwise blow the stack on adversarial inputs like
-            // Oniguruma test #139.
+            // per-piece cap to limit stack use when traversing deeply nested
+            // expressions such as Oniguruma test #139.
             const MAX_ADJACENT_QUANTIFIERS: usize = 4;
             let mut depth = depth;
             let mut adjacent = 0;

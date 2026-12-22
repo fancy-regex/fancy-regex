@@ -87,10 +87,7 @@ pub enum CompileError {
     LeftRecursiveSubroutineCall(String),
     /// Unbounded recursive subroutine call detected
     NeverEndingRecursion,
-    /// The compiled program exceeded the configured maximum size. Subroutine
-    /// calls are inlined at compile time, so a self- or mutually-recursive
-    /// pattern can expand without bound even when the recursion-depth cap is
-    /// respected; this bounds the emitted VM instruction vector instead.
+    /// The compiled program exceeded the configured VM instruction limit.
     PatternTooComplex,
     /// Unexpected general error
     UnexpectedGeneralError(String),

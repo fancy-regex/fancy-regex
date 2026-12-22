@@ -45,7 +45,7 @@ use crate::to_hir::{expr_to_hir, HirCtx};
 use crate::vm::{CachePoolFn, HardVariableLookbehind, ReverseBackwardsDelegate};
 use crate::vm::{
     CaptureGroupRange, CaseiLiteral, CharClassMatcher, ClassSeqMatcher, Delegate, Insn, Prog, Seek,
-    SeqElem, SeqLook, CLASS_SEQ_MAX_SLOTS,
+    SeqElem, SeqLook, Subroutine, CLASS_SEQ_MAX_SLOTS,
 };
 use crate::LookAround::*;
 use crate::{
@@ -60,12 +60,9 @@ pub(crate) const MAX_SUBROUTINE_RECURSION_DEPTH: usize = 19;
 // out from Compiler.
 struct VMBuilder {
     prog: Vec<Insn>,
+    subroutines: Vec<Subroutine>,
     n_saves: usize,
-    /// Optional cap on the number of emitted VM instructions. Subroutine calls
-    /// are inlined at compile time, so a self- or mutually-recursive pattern can
-    /// expand without bound even while the recursion-depth cap is respected;
-    /// this bounds the emitted instruction vector instead. `None` disables the
-    /// check, preserving the previous behavior.
+    /// Optional cap on emitted instructions, including shared subroutine bodies.
     max_prog_size: Option<usize>,
 }
 
@@ -73,6 +70,7 @@ impl VMBuilder {
     fn new(max_group: usize, max_prog_size: Option<usize>) -> VMBuilder {
         VMBuilder {
             prog: Vec::new(),
+            subroutines: Vec::new(),
             n_saves: max_group * 2,
             max_prog_size,
         }
@@ -87,6 +85,7 @@ impl VMBuilder {
     ) -> Prog {
         Prog::new(
             self.prog,
+            self.subroutines,
             self.n_saves,
             bytes_mode,
             unicode,
@@ -146,14 +145,25 @@ impl VMBuilder {
     }
 }
 
+/// A call must preserve the delegation and capture decisions of its caller.
+/// In particular, a backreference inside an open group reads its previous capture.
+#[derive(PartialEq)]
+struct CallContext {
+    group: usize,
+    hard: bool,
+    open_groups: Vec<usize>,
+}
+
 struct Compiler<'a> {
     b: VMBuilder,
     options: CompileOptions,
     inside_alternation: bool,
     /// Map from group number to its Info node for subroutine expansion
     group_info_map: Map<usize, &'a Info<'a>>,
-    /// Stack tracking currently expanding subroutine calls to detect recursion depth
-    subroutine_recursion_stack: Vec<usize>,
+    /// The context of each subroutine, by index. A context is registered before
+    /// its body is compiled so recursive calls reuse its index.
+    calls: Vec<CallContext>,
+    current_call: Option<usize>,
     /// Root Info node for handling group 0 subroutine calls
     root_info: &'a Info<'a>,
     /// Delegated engines already built during this compile, keyed by the
@@ -389,65 +399,7 @@ impl<'a> Compiler<'a> {
                     |compiler| compiler.visit(&info.children[2], hard),
                 )?;
             }
-            Expr::SubroutineCall(target_group) => {
-                // Check if we're already expanding this specific group (direct/indirect recursion)
-                let recursion_count = self
-                    .subroutine_recursion_stack
-                    .iter()
-                    .filter(|&&g| g == target_group)
-                    .count();
-                if recursion_count >= MAX_SUBROUTINE_RECURSION_DEPTH {
-                    // Hit recursion limit - don't expand further, effectively making this match fail
-                    // This matches Oniguruma's behavior of limiting recursion depth
-                    self.b.add(Insn::Fail)?;
-                    return Ok(());
-                }
-
-                // Handle group 0 (whole pattern) specially
-                let target_info = if target_group == 0 {
-                    Some(self.root_info)
-                } else {
-                    self.group_info_map.get(&target_group).map(|v| &**v)
-                };
-
-                if let Some(target_info) = target_info {
-                    // Track that we're expanding this subroutine
-                    self.subroutine_recursion_stack.push(target_group);
-
-                    // For group 0, visit the entire root info
-                    // For other groups, visit the child of the Group expression
-                    if target_group == 0 {
-                        self.visit(target_info, hard)?;
-                    } else {
-                        // Groups should always have at least one child (the group content)
-                        // If empty, this is an error in the analysis phase
-                        if target_info.children.is_empty() {
-                            return Err(Error::CompileError(Box::new(
-                                CompileError::UnexpectedGeneralError(format!(
-                                    "Subroutine call to empty group {}",
-                                    target_group
-                                )),
-                            )));
-                        }
-                        self.compile_group(target_group, &target_info.children[0], hard)?;
-                    }
-
-                    // Pop the recursion stack
-                    self.subroutine_recursion_stack.pop();
-                } else {
-                    // The target group doesn't exist (invalid group reference)
-                    // This should have been caught by analysis, but be defensive
-                    return Err(Error::CompileError(Box::new(
-                        CompileError::SubroutineCallTargetNotFound(
-                            format!(
-                                "Invalid subroutine call to non-existent group {}",
-                                target_group
-                            ),
-                            0,
-                        ),
-                    )));
-                }
-            }
+            Expr::SubroutineCall(group) => self.compile_call(group, hard)?,
             Expr::Absent(Absent::Repeater(_)) => {
                 let child_info = &info.children[0];
                 if child_info.hard {
@@ -489,10 +441,90 @@ impl<'a> Compiler<'a> {
                 // DEFINE groups don't generate any VM instructions themselves.
                 // The groups defined inside are available for subroutine calls,
                 // but the DEFINE block itself doesn't match anything.
-                // Group numbers were already assigned during analysis, and the
-                // subroutine calls will inline the appropriate code when invoked.
             }
             Expr::AstNode { .. } => unreachable!("Should have been rejected during analysis"),
+        }
+        Ok(())
+    }
+
+    /// Repeat counters and lookaround positions belong to one invocation.
+    /// Capture slots (including previous captures) remain shared as with inlining.
+    fn new_local(&mut self) -> usize {
+        let slot = self.b.newsave();
+        if let Some(id) = self.current_call {
+            self.b.subroutines[id].locals.push(slot);
+        }
+        slot
+    }
+
+    fn compile_call(&mut self, group: usize, hard: bool) -> Result<()> {
+        let target = if group == 0 {
+            self.root_info
+        } else {
+            *self.group_info_map.get(&group).ok_or_else(|| {
+                Error::CompileError(Box::new(CompileError::SubroutineCallTargetNotFound(
+                    format!("Invalid subroutine call to non-existent group {}", group),
+                    0,
+                )))
+            })?
+        };
+        // Leaf calls cannot recurse. Keep the existing straight-line code for them.
+        if !target
+            .expr
+            .has_descendant_or_self(|e| matches!(e, Expr::SubroutineCall(_)))
+        {
+            return self.compile_group(group, &target.children[0], hard);
+        }
+
+        let mut open_groups = self.open_self_referencing_groups.clone();
+        open_groups.sort_unstable();
+        open_groups.dedup();
+        let context = CallContext {
+            group,
+            hard,
+            open_groups,
+        };
+        let id = match self.calls.iter().position(|c| *c == context) {
+            Some(id) => id,
+            None => {
+                // All contexts for a group share its runtime depth counter.
+                let depth = match self.calls.iter().position(|c| c.group == group) {
+                    Some(other) => self.b.subroutines[other].depth,
+                    None => self.b.newsave(),
+                };
+                self.b.subroutines.push(Subroutine {
+                    entry: 0,
+                    depth,
+                    locals: Vec::new(),
+                });
+                self.calls.push(context);
+                self.calls.len() - 1
+            }
+        };
+        self.b.add(Insn::Call(id))
+    }
+
+    /// Emit bodies after End. Even mutually recursive calls never recurse on
+    /// the compiler's native stack.
+    fn compile_subroutines(&mut self) -> Result<()> {
+        // A body can be entered from anywhere, so a `\G` in it is never at the
+        // start of the pattern.
+        self.inside_alternation = true;
+        // Compiling a body can register more calls.
+        let mut id = 0;
+        while id < self.calls.len() {
+            let CallContext { group, hard, .. } = self.calls[id];
+            self.b.subroutines[id].entry = self.b.pc();
+            self.current_call = Some(id);
+            self.open_self_referencing_groups = self.calls[id].open_groups.clone();
+            if group == 0 {
+                self.visit(self.root_info, hard)?;
+            } else {
+                let target = self.group_info_map[&group];
+                self.compile_group(group, &target.children[0], hard)?;
+            }
+            self.b.add(Insn::Return(id))?;
+            id += 1;
         }
         Ok(())
     }
@@ -595,8 +627,8 @@ impl<'a> Compiler<'a> {
     ///   which matches any character including newlines)
     /// - When `inner` matches: consumes nothing and exits the loop
     fn compile_hard_absent_repeater(&mut self, inner: &Info<'_>) -> Result<()> {
-        let repeat = self.b.newsave();
-        let check = self.b.newsave();
+        let repeat = self.new_local();
+        let check = self.new_local();
         self.b.add(Insn::Save0(repeat))?;
         let loop_pc = self.b.pc();
         self.b.add(Insn::RepeatEpsilonGr {
@@ -736,8 +768,8 @@ impl<'a> Compiler<'a> {
         let hard = hard | info.hard;
         if hi == usize::MAX && child.min_size == 0 {
             // Use RepeatEpsilon instructions to prevent empty repeat
-            let repeat = self.b.newsave();
-            let check = self.b.newsave();
+            let repeat = self.new_local();
+            let check = self.new_local();
             let reads_own_captures = reads_own_captures(child);
             self.b.add(Insn::Save0(repeat))?;
             let pc = self.b.pc();
@@ -778,7 +810,7 @@ impl<'a> Compiler<'a> {
             let (x, y) = if greedy { (pc, next) } else { (next, pc) };
             self.b.add(Insn::Split(x, y))?;
         } else {
-            let repeat = self.b.newsave();
+            let repeat = self.new_local();
             self.b.add(Insn::Save0(repeat))?;
             let pc = self.b.pc();
             if greedy {
@@ -857,7 +889,7 @@ impl<'a> Compiler<'a> {
     }
 
     fn compile_positive_lookaround(&mut self, inner: &Info<'_>, la: LookAround) -> Result<()> {
-        let save = self.b.newsave();
+        let save = self.new_local();
         self.b.add(Insn::Save(save))?;
         // A lookahead is atomic: once it has matched, a later failure must not backtrack
         // into it. Only the VM backtracks, so a delegated (easy) lookahead needs no cut.
@@ -1024,9 +1056,9 @@ impl<'a> Compiler<'a> {
         inner: &Info<'_>,
         _la: LookAround,
     ) -> Result<()> {
-        let end_save = self.b.newsave();
+        let end_save = self.new_local();
         self.b.add(Insn::Save(end_save))?;
-        let candidate_save = self.b.newsave();
+        let candidate_save = self.new_local();
         self.b.add(Insn::Save(candidate_save))?;
 
         let seek_pattern = build_seek_pattern_string(inner, &self.group_info_map, true);
@@ -1831,10 +1863,6 @@ pub struct CompileOptions {
     /// capacity check, rounding the capacity up instead of failing to build.
     pub delegate_dfa_skip_cache_capacity_check: bool,
     /// Optional cap on the number of VM instructions emitted while compiling.
-    /// Subroutine calls are inlined at compile time, so a self- or
-    /// mutually-recursive pattern can expand without bound even while the
-    /// recursion-depth cap is respected; this bounds the emitted instruction
-    /// vector instead. `None` disables the check.
     pub max_prog_size: Option<usize>,
 }
 
@@ -1899,7 +1927,8 @@ pub fn compile(info: &Info<'_>, options: CompileOptions) -> Result<Prog> {
         options,
         inside_alternation: false,
         group_info_map,
-        subroutine_recursion_stack: Vec::new(),
+        calls: Vec::new(),
+        current_call: None,
         previous_capture_slots: Map::new(),
         open_self_referencing_groups: Vec::new(),
         root_info: info,
@@ -1951,6 +1980,7 @@ pub fn compile(info: &Info<'_>, options: CompileOptions) -> Result<Prog> {
         c.b.add(Insn::RejectEmptyMatchAtEOFFollowingNewline)?;
     }
     c.b.add(Insn::End)?;
+    c.compile_subroutines()?;
     Ok(c.b.build(bytes_mode, c.options.unicode, seek_pattern, info.max_size))
 }
 
@@ -3019,12 +3049,11 @@ mod tests {
     }
 
     #[test]
-    fn max_prog_size_caps_recursive_subroutine_expansion() {
-        // `(a|b\g<1>\g<1>)` is not provably non-terminating (the `a` branch
-        // terminates), so analysis passes and the recursive expansion is
-        // materialized at compile time. A tiny cap rejects it with a typed
-        // error instead of letting it grow without bound.
-        let err = compile_prog_with_cap(r"(a|b\g<1>\g<1>)", 4).unwrap_err();
+    fn recursive_call_sites_share_a_body_within_the_program_limit() {
+        let pattern = r"(?<c>a|\(\g<c>\)|\[\g<c>\]|<\g<c>>)";
+        let prog = compile_prog_with_cap(pattern, 64).unwrap();
+        // The shared body after End also counts towards the limit.
+        let err = compile_prog_with_cap(pattern, prog.len() - 1).unwrap_err();
         assert!(
             matches!(
                 err,
