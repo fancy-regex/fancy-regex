@@ -96,9 +96,11 @@ The rewrite factors that boundary, with the key invariant:
 > A nullable wrapper must not discard a required minimum (`lo`) that the original
 > still requires on a path where the wrapper (or choice) can be skipped.
 
-Applicability/shape (`build_concat_repeat_triplet`). Both edges must be greedy
-repeats (`X{lo,}` or `X{lo,hi}`); the middle must be nullable with `hi != 0`;
-the two edges must be the same `Expr` leaf.
+Applicability/shape (`build_concat_repeat_triplet`). All three repeats must
+be greedy and repeat simple atoms. The edges must repeat the same atom, and the
+middle must be nullable with `hi != 0`. With a bounded right edge the shared
+atom must also be a case-sensitive literal. Factoring can otherwise skip or
+duplicate captures or change which match is tried first.
 
 - `L == 0` (the left edge is nullable, e.g. `\w*\.?\w+`, `a{0,}b?a{2,}`,
   `a{0,}b?a{0,}`): keep `A{R,*}` mandatory as a suffix and wrap `A{L,*}M{1,h}`
