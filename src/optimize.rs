@@ -452,26 +452,32 @@ fn check_concat_repeat_triplet(left: &Expr, middle: &Expr, right: &Expr) -> bool
         return false;
     };
     let Expr::Repeat {
+        child: middle_inner,
         lo: middle_lo,
         hi: middle_hi,
-        ..
+        greedy: true,
     } = middle
     else {
         return false;
     };
 
-    // Both edges must be greedy repeats (unbounded `X{lo,}` or bounded `X{lo,hi}`).
-    // The unbounded branch is always safe; the bounded branch merges the two
-    // runs into a single repeat, which changes how many times any capture
-    // group inside an edge participates, so it is only safe when neither
-    // edge contains a capture group.
+    // Factoring the repeats can skip or duplicate a capture. It also tries
+    // the middle before skipping it, which changes the priority of a lazy
+    // repeat or a compound middle such as the one in a*(?:aab)?a+.
     (is_unbounded_repeat(*left_lo, *left_hi, *left_greedy)
         || is_bounded_repeat(*left_lo, *left_hi, *left_greedy))
         && (is_unbounded_repeat(*right_lo, *right_hi, *right_greedy)
             || is_bounded_repeat(*right_lo, *right_hi, *right_greedy))
         && *middle_lo == 0
         && *middle_hi != 0
+        && is_simple_seek_merge_atom(left_inner)
+        && is_simple_seek_merge_atom(middle_inner)
         && left_inner.as_ref() == right_inner.as_ref()
+        // With a bounded suffix, taking the middle earlier in the left run
+        // can shorten the match if only some edge characters match the middle.
+        // A case-sensitive literal is the same at every split point.
+        && (*right_hi == usize::MAX
+            || matches!(left_inner.as_ref(), Expr::Literal { casei: false, .. } | Expr::LiteralBytes { .. }))
         // Branches 1 and 2 move one edge into an optional group with the
         // middle. That is only sound when both edges are unbounded, so the
         // preserved edge can absorb the moved edge's contribution; bounded
@@ -481,9 +487,6 @@ fn check_concat_repeat_triplet(left: &Expr, middle: &Expr, right: &Expr) -> bool
         // always allowed.
         && ((*left_hi == usize::MAX && *right_hi == usize::MAX)
             || (*left_lo >= 1 && *right_lo >= 1))
-        && (!(*left_hi != usize::MAX || *right_hi != usize::MAX)
-            || (!left_inner.has_descendant(|e| matches!(e, Expr::Group(_)))
-                && !right_inner.has_descendant(|e| matches!(e, Expr::Group(_)))))
 }
 
 fn build_concat_repeat_triplet(left: Expr, middle: Expr, right: Expr) -> Expr {
@@ -1303,11 +1306,10 @@ mod tests {
     }
 
     #[test]
-    fn ambiguous_concat_repeats_simplified_with_nongreedy_middle() {
-        // left=\w* (lo=0) < right=\w+ (lo=1): same as above with non-greedy middle
+    fn ambiguous_concat_repeats_leave_nongreedy_middle_alone() {
         assert_eq!(
             optimized_pattern(r"foo\w*\s{0,5}?\w+"),
-            r"foo(?:\w*\s{1,5}?)?\w+"
+            r"foo\w*\s{0,5}?\w+"
         );
     }
 

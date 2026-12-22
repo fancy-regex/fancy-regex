@@ -26,6 +26,21 @@ fn find_fancy_case_insensitive() {
 }
 
 #[test]
+fn concat_repeats_preserve_match_priority() {
+    assert_eq!(find(r"a+b??a*", "ab"), Some((0, 1)));
+    assert_eq!(find(r"a*(?:aab)?a+", "aaba"), Some((0, 2)));
+}
+
+#[test]
+fn concat_repeats_keep_the_greedy_split_with_a_bounded_suffix() {
+    // Trying the branch with a mandatory middle first can backtrack the
+    // left repeat too far for the bounded right repeat to catch up.
+    assert_eq!(find(r"[ab]{1,3}b?[ab]{1,2}", "abaaa"), Some((0, 5)));
+    assert_eq!(find(r"[ab]+b?[ab]{1,2}", "abaaa"), Some((0, 5)));
+    assert_eq!(find(r"(?i:a){1,3}A?(?i:a){1,2}", "aAaaa"), Some((0, 5)));
+}
+
+#[test]
 fn star_around_lazy_repeat() {
     assert_eq!(find(r"(a+?)*", "aaaa"), Some((0, 4)));
     assert_eq!(find(r"(?:(?:a+?)?)*", "aaaa"), Some((0, 4)));

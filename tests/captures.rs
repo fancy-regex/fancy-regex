@@ -171,6 +171,31 @@ fn optional_group_repeated_captures_last_iteration() {
 }
 
 #[test]
+fn concat_repeats_preserve_capture_slots() {
+    for pattern in [
+        r"(a)*b?(a)+",
+        r"(a)*b?(a)+(?!c)",
+        r"(a)+b?(a)+(?!c)",
+        r"(a){1,2}b?(a){1,2}",
+    ] {
+        let captures = common::assert_captures(pattern, "aa").unwrap();
+        assert_eq!(captures.len(), 3, "{pattern}");
+        assert_match(captures.get(1), "a", 0, 1);
+        assert_match(captures.get(2), "a", 1, 2);
+    }
+
+    let captures = common::assert_captures(r"(?:x(a))*b?(?:x(a))+", "xaxa").unwrap();
+    assert_match(captures.get(1), "a", 1, 2);
+    assert_match(captures.get(2), "a", 3, 4);
+}
+
+#[test]
+fn concat_repeats_preserve_skipped_middle_capture() {
+    let captures = common::assert_captures(r"a*(a)?a+", "aa").unwrap();
+    assert!(captures.get(1).is_none());
+}
+
+#[test]
 fn backref_to_group_in_nested_repeat_sees_last_iteration() {
     let captures = common::assert_captures(r"(a+)+\1", "aaaa").unwrap();
     assert_match(captures.get(0), "aaaa", 0, 4);
