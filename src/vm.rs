@@ -761,6 +761,10 @@ pub enum Insn {
     SplitUnanchored(usize, usize),
     /// Jump to instruction at position
     Jmp(usize),
+    /// Invoke a shared subroutine by index.
+    Call(usize),
+    /// Restore the caller's temporary slots and resume after its call.
+    Return(usize),
     /// Save the current string index into the specified slot
     Save(usize),
     /// Save `0` into the specified slot
@@ -913,11 +917,19 @@ fn new_scratch() -> Scratch {
     }
 }
 
+#[derive(Debug)]
+pub(crate) struct Subroutine {
+    pub entry: usize,
+    pub depth: usize,
+    pub locals: Vec<usize>,
+}
+
 /// Sequence of instructions for the VM to execute.
 #[derive(Debug)]
 pub struct Prog {
     /// Instructions of the program
     pub body: Vec<Insn>,
+    subroutines: Vec<Subroutine>,
     n_saves: usize,
     /// How the VM advances positions: byte-level (Ascii) vs codepoint-level (Unicode/UnicodeBytes).
     bytes_mode: BytesMode,
@@ -942,6 +954,7 @@ pub struct Prog {
 impl Prog {
     pub(crate) fn new(
         body: Vec<Insn>,
+        subroutines: Vec<Subroutine>,
         n_saves: usize,
         bytes_mode: BytesMode,
         unicode: bool,
@@ -951,6 +964,7 @@ impl Prog {
         let unanchored_first = find_unanchored_first(&body);
         Prog {
             body,
+            subroutines,
             unanchored_first,
             n_saves,
             bytes_mode,
@@ -1883,6 +1897,39 @@ fn run_with<S: HaystackInput + ?Sized, T>(
                 }
                 Insn::Jmp(target) => {
                     pc = target;
+                    continue;
+                }
+                Insn::Call(id) => {
+                    let sub = &prog.subroutines[id];
+                    // Uninitialized slots are usize::MAX. Store depth minus one
+                    // so zero active calls needs no separate initialization.
+                    let depth = state.get(sub.depth).wrapping_add(1);
+                    if depth >= crate::compile::MAX_SUBROUTINE_RECURSION_DEPTH {
+                        break 'fail;
+                    }
+                    state.save(sub.depth, depth);
+                    // The explicit stack and save slots both roll back with a
+                    // branch, even when backtracking into a returned call.
+                    state.stack_push(pc + 1);
+                    if depth != 0 {
+                        for &slot in &sub.locals {
+                            state.stack_push(state.get(slot));
+                        }
+                    }
+                    pc = sub.entry;
+                    continue;
+                }
+                Insn::Return(id) => {
+                    let sub = &prog.subroutines[id];
+                    let depth = state.get(sub.depth);
+                    if depth != 0 {
+                        for &slot in sub.locals.iter().rev() {
+                            let value = state.stack_pop();
+                            state.save(slot, value);
+                        }
+                    }
+                    state.save(sub.depth, depth.wrapping_sub(1));
+                    pc = state.stack_pop();
                     continue;
                 }
                 Insn::Save(slot) => state.save(slot, ix),

@@ -220,7 +220,7 @@ fn optimize_nested_repeats(expr: &mut Expr, backrefs: &BitSet, next_group: &mut 
 
 /// Merge adjacent identical backreferences or subroutine calls in concatenations,
 /// e.g. `\1\1\1` -> `\1{3}` and `\g<1>\g<1>` -> `\g<1>{2}`. This preserves
-/// semantics and reduces repeated subroutine inlining during compilation.
+/// semantics and reduces duplication in the compiled program.
 fn optimize_merge_adjacent_atoms(expr: &mut Expr) {
     for child in expr.children_iter_mut() {
         optimize_merge_adjacent_atoms(child);

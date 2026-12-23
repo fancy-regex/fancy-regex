@@ -4,7 +4,9 @@ Recursion is when a subroutine calls itself, directly or indirectly.
 
 ### Depth limit
 
-fancy-regex supports recursion up to 20 levels deep.
+Each group can have up to 19 active subroutine calls in addition to its original match.
+Calls from different places in the pattern share this limit. When a call would exceed
+the limit, the engine backtracks and can still try other alternatives.
 
 Let's look at a simple example to prove this:
 ```regexp

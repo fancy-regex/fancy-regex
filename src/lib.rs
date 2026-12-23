@@ -534,10 +534,6 @@ struct RegexOptions {
     delegate_dfa_size_limit: Option<usize>,
     delegate_dfa_skip_cache_capacity_check: bool,
     /// Optional cap on the number of VM instructions emitted while compiling.
-    /// Subroutine calls are inlined at compile time, so a self- or
-    /// mutually-recursive pattern can expand without bound even while the
-    /// recursion-depth cap is respected; this bounds the emitted instruction
-    /// vector instead. `None` disables the check.
     max_prog_size: Option<usize>,
     oniguruma_mode: bool,
     ignore_numbered_groups_when_named_groups_exist: bool,
@@ -862,12 +858,8 @@ impl RegexOptionsBuilder {
     }
 
     /// Set the maximum number of VM instructions the compiled program may
-    /// contain. Subroutine calls are inlined at compile time, so a self- or
-    /// mutually-recursive pattern can expand without bound even while the
-    /// recursion-depth cap is respected; this bounds the emitted instruction
-    /// vector instead. If exceeded, compilation returns
-    /// `CompileError::PatternTooComplex`. `None` (the default) disables the
-    /// check, preserving the previous behavior.
+    /// contain, including shared subroutine bodies. Exceeding the limit returns
+    /// `CompileError::PatternTooComplex`. By default there is no limit.
     pub fn max_prog_size(&mut self, limit: usize) -> &mut Self {
         self.options.max_prog_size = Some(limit);
         self

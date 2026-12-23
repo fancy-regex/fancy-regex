@@ -1207,6 +1207,22 @@ fn test_recursive_subroutine() {
 }
 
 #[test]
+fn mutually_recursive_depth_is_counted_per_group() {
+    let re = common::regex(r"^(?<x>a|x\g<y>)(?<y>b|y\g<x>){0}$");
+    assert!(re.is_match(&format!("{}a", "xy".repeat(19))).unwrap());
+    assert!(!re.is_match(&format!("{}a", "xy".repeat(20))).unwrap());
+}
+
+#[test]
+fn recursive_calls_restore_repeat_counters_and_return_addresses() {
+    // The first leaf must backtrack from a to aa after returning. Each
+    // enclosing pair still needs to finish its own two iterations.
+    let pattern = r"^(?<pair>a|aa|\(\g<pair>{2}\))$";
+    common::assert_is_match(pattern, "(((aaa)a)a)");
+    common::assert_no_match(pattern, "(((aaa))a)");
+}
+
+#[test]
 fn test_forward_reference_subroutine() {
     // Forward reference: subroutine call before group definition
     assert_match(r"\g<1>(a)", "aa");
