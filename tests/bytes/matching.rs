@@ -390,6 +390,23 @@ fn bytes_unicode_bytes_hard_mode_dot_rejects_invalid_utf8() {
     assert!(!re.is_match(b"\xC0x").unwrap());
 }
 
+#[test]
+fn bytes_unicode_bytes_hard_mode_steps_over_invalid_utf8() {
+    let is_match = |re: &str, text: &[u8]| {
+        RegexBuilder::new(re)
+            .bytes_mode(BytesMode::UnicodeBytes)
+            .build()
+            .unwrap()
+            .is_match(text)
+            .unwrap()
+    };
+    assert!(is_match(r"\d(?!b)", b"\xff1"));
+    assert!(!is_match(r"(.)\1", b"\x80\x80\x80\x80"));
+    assert!(!is_match(r"(?s:(.))\1", b"\x80\x80\x80\x80"));
+    assert!(!is_match(r"(?R:(.))\1", b"\x80\x80\x80\x80"));
+    assert!(!is_match(r"(?<=\d)X", b"1\x80\x80X"));
+}
+
 // --- Seek instruction with high bytes in Ascii mode ---
 
 /// Seek pre-filter with backref pattern should advance byte-by-byte over high bytes.

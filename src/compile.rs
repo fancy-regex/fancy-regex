@@ -299,6 +299,18 @@ impl<'a> Compiler<'a> {
             Expr::LiteralBytes { ref bytes, .. } => {
                 self.emit_literal_bytes(bytes)?;
             }
+            Expr::Any { newline, crlf }
+                if self.options.unicode
+                    && matches!(self.options.bytes_mode, BytesMode::UnicodeBytes) =>
+            {
+                let ranges: &[_] = match (newline, crlf) {
+                    (true, _) => &[('\0', char::MAX)],
+                    (_, false) => &[('\0', '\t'), ('\x0B', char::MAX)],
+                    (_, true) => &[('\0', '\t'), ('\x0B', '\x0C'), ('\x0E', char::MAX)],
+                };
+                let matcher = CharClassMatcher::codepoint(ranges.into(), None);
+                self.b.add(Insn::CharClass(matcher))?;
+            }
             Expr::Any { newline: true, .. } => {
                 self.b.add(Insn::Any)?;
             }
