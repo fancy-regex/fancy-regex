@@ -953,7 +953,10 @@ impl Prog {
             body,
             unanchored_first,
             n_saves,
-            bytes_mode,
+            bytes_mode: match bytes_mode {
+                BytesMode::UnicodeBytes if !unicode => BytesMode::Unicode,
+                _ => bytes_mode,
+            },
             unicode,
             seek_pattern,
             scratch_pool: Pool::new(new_scratch),
@@ -1242,6 +1245,19 @@ fn codepoint_len_at<S: HaystackInput + ?Sized>(s: &S, ix: usize) -> usize {
     codepoint_len(s.as_bytes()[ix]).min(s.len() - ix)
 }
 
+fn valid_len_at<S: HaystackInput + ?Sized>(s: &S, ix: usize) -> usize {
+    let bytes = &s.as_bytes()[ix..ix + codepoint_len_at(s, ix)];
+    core::str::from_utf8(bytes).map_or(1, str::len)
+}
+
+#[cold]
+fn prev_valid_ix<S: HaystackInput + ?Sized>(s: &S, ix: usize) -> usize {
+    (ix.saturating_sub(4)..ix)
+        .rfind(|&prev| s.is_char_boundary(prev))
+        .filter(|&prev| prev + valid_len_at(s, prev) == ix)
+        .unwrap_or(ix - 1)
+}
+
 /// Returns the number of bytes to advance forward from `ix`, respecting the bytes mode.
 /// In `Ascii` mode, always advances 1 byte. In `Unicode`/`UnicodeBytes` mode, advances
 /// by the full codepoint length at `ix`.
@@ -1249,6 +1265,7 @@ fn codepoint_len_at<S: HaystackInput + ?Sized>(s: &S, ix: usize) -> usize {
 fn advance_one<S: HaystackInput + ?Sized>(s: &S, ix: usize, bytes_mode: BytesMode) -> usize {
     match bytes_mode {
         BytesMode::Ascii => 1,
+        BytesMode::UnicodeBytes if s.as_bytes()[ix] >= 0x80 => valid_len_at(s, ix),
         _ => codepoint_len_at(s, ix),
     }
 }
@@ -1260,6 +1277,7 @@ fn advance_one<S: HaystackInput + ?Sized>(s: &S, ix: usize, bytes_mode: BytesMod
 fn prev_ix<S: HaystackInput + ?Sized>(s: &S, ix: usize, bytes_mode: BytesMode) -> usize {
     match bytes_mode {
         BytesMode::Ascii => ix - 1,
+        BytesMode::UnicodeBytes if s.as_bytes()[ix - 1] >= 0x80 => prev_valid_ix(s, ix),
         _ => s.prev_codepoint_ix(ix),
     }
 }
