@@ -4,9 +4,6 @@
 // x3 tests have an additional argument which is the group number to check.
 
 
-  // Compile failed: CompileError(InnerError(BuildError { kind: Syntax { pid: PatternID(0), err: Parse(Error { kind: ClassRangeInvalid, pattern: "[a-&&-a]", span: Span(Position(o: 1, l: 1, c: 2), Position(o: 4, l: 1, c: 5)) }) } }))
-  x2("[a-&&-a]", "-", 0, 1);
-
   // No match found
   x2("(?i:ss)", "\xc3\x9f", 0, 2);
 
@@ -182,9 +179,6 @@
 
   // No match found
   x3("((?m:あ.う))", "あ\nう", 0, 7, 1);
-
-  // Compile failed: CompileError(InnerError(BuildError { kind: Syntax { pid: PatternID(0), err: Parse(Error { kind: ClassRangeInvalid, pattern: "[あ-&&-あ]", span: Span(Position(o: 1, l: 1, c: 2), Position(o: 6, l: 1, c: 5)) }) } }))
-  x2("[あ-&&-あ]", "-", 0, 1);
 
   // No match found
   n("[\\p{^Word}]", "こ");

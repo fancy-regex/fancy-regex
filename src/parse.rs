@@ -64,6 +64,37 @@ pub struct ExprTree {
     pub(crate) numbered_groups_ignored: bool,
 }
 
+/// Whether a `-` in a character class can be a range operator, depending on what comes before it.
+#[derive(Clone, Copy, PartialEq)]
+enum ClassRange {
+    /// After the start of the class, a range, a class or `&&`: not a range operator
+    None,
+    /// After a single character, which can be the start of a range
+    Start,
+    /// After a range operator: the next character is the end of the range
+    End,
+}
+
+impl ClassRange {
+    /// The state after a single character.
+    fn after_char(self) -> Self {
+        match self {
+            ClassRange::End => ClassRange::None,
+            ClassRange::None | ClassRange::Start => ClassRange::Start,
+        }
+    }
+
+    /// The state after something that can't be part of a range. If a range operator comes before it,
+    /// it's turned into a literal `-`.
+    fn after_non_char(self, class: &mut String) -> Self {
+        if self == ClassRange::End {
+            class.pop();
+            class.push_str("\\-");
+        }
+        ClassRange::None
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct Parser<'a> {
     re: &'a str, // source
@@ -1043,6 +1074,12 @@ impl<'a> Parser<'a> {
         let mut class = String::new();
         let mut nest = 1;
         let mut seen_negated_property = false;
+        // The regex crate reads `--` and `~~` in a class as set operators, Oniguruma doesn't have
+        // them. So in Oniguruma mode, we escape any `-` that isn't a range operator and any `~`.
+        let oniguruma_mode = self.flag(FLAG_ONIGURUMA_MODE);
+        let mut range = ClassRange::None;
+        // Escaped so that it can be the start of a range
+        let literal_bracket = if oniguruma_mode { "\\]" } else { "]" };
         class.push('[');
 
         // Negated character class
@@ -1053,8 +1090,9 @@ impl<'a> Parser<'a> {
 
         // `]` does not have to be escaped after opening `[` or `[^`
         if bytes.get(ix) == Some(&b']') {
-            class.push(']');
+            class.push_str(literal_bracket);
             ix += 1;
+            range = ClassRange::Start;
         }
 
         loop {
@@ -1069,13 +1107,20 @@ impl<'a> Parser<'a> {
                         Expr::Literal { val, .. } => {
                             debug_assert_eq!(val.chars().count(), 1);
                             escape_into(&val, &mut class);
+                            range = range.after_char();
                         }
                         Expr::LiteralBytes { bytes, .. } => {
                             for b in bytes {
                                 class.push_str(&format!("\\x{b:02X}"));
                             }
+                            range = range.after_char();
                         }
                         Expr::Delegate { inner, .. } => {
+                            if range == ClassRange::End {
+                                // A class can't be the end of a range, like in `[a-\d]`
+                                return Err(Error::ParseError(ix, ParseError::InvalidClass));
+                            }
+                            range = ClassRange::None;
                             // Check if this is a negated property that needs && prefix
                             // A negated property is a nested character class that starts with [^ and contains
                             // Unicode property patterns or POSIX classes
@@ -1101,6 +1146,7 @@ impl<'a> Parser<'a> {
                 }
                 b'[' => {
                     nest += 1;
+                    range = range.after_non_char(&mut class);
                     class.push('[');
                     let mut end = ix + 1;
 
@@ -1113,23 +1159,46 @@ impl<'a> Parser<'a> {
 
                     // `]` does not have to be escaped after opening `[` or `[^`
                     if bytes.get(end) == Some(&b']') {
-                        class.push(']');
+                        class.push_str(literal_bracket);
                         end += 1;
+                        range = ClassRange::Start;
                     }
 
                     end
                 }
                 b']' => {
                     nest -= 1;
+                    range = range.after_non_char(&mut class);
                     class.push(']');
                     if nest == 0 {
                         break;
                     }
                     ix + 1
                 }
+                b'&' if bytes.get(ix + 1) == Some(&b'&') => {
+                    range = range.after_non_char(&mut class);
+                    class.push_str("&&");
+                    ix + 2
+                }
+                b'-' if oniguruma_mode => {
+                    if range == ClassRange::Start {
+                        class.push('-');
+                        range = ClassRange::End;
+                    } else {
+                        class.push_str("\\-");
+                        range = range.after_char();
+                    }
+                    ix + 1
+                }
+                b'~' if oniguruma_mode => {
+                    class.push_str("\\~");
+                    range = range.after_char();
+                    ix + 1
+                }
                 b => {
                     let end = ix + codepoint_len(b);
                     class.push_str(&self.re[ix..end]);
+                    range = range.after_char();
                     end
                 }
             };
