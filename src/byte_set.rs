@@ -360,9 +360,7 @@ fn expr_class_ranges(expr: &Expr, ctx: &mut HirCtx) -> Option<Vec<ClassUnicodeRa
         } => {
             let hir = parse_fragment(inner, ctx)?;
             match hir.kind() {
-                HirKind::Class(Class::Unicode(cls)) => {
-                    Some(cls.ranges().to_vec())
-                }
+                HirKind::Class(Class::Unicode(cls)) => Some(cls.ranges().to_vec()),
                 _ => None,
             }
         }
