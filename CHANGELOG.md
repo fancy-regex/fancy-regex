@@ -10,6 +10,7 @@ with the exception that 0.x versions can break between minor versions.
 ### Added
 ### Changed
 ### Fixed
+- In Oniguruma mode, `--` and `~~` in a character class are no longer read as the set operators of the `regex` crate. `[+--]` is now the range from `+` to `-`, as in Oniguruma, and `[a~~b]` matches `~`. A `-` before `&&`, like in `[a-&&-a]`, is now a literal `-` instead of an error, and `[]-a]` is now the range from `]` to `a`. Without Oniguruma mode nothing changes.
 
 ## [0.22.0] - 2026-12-21
 ### Added

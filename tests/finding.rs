@@ -1361,6 +1361,41 @@ fn find_from_pos_at_end_still_runs() {
 }
 
 #[test]
+fn oniguruma_hyphen_and_tilde_in_class() {
+    // (class, characters it matches, characters it doesn't match), as in Oniguruma 6.9
+    let cases = [
+        // `-` as the end of a range
+        ("[+--]", "+,-", "*."),
+        ("[+--a]", "+,-a", "."),
+        // `-` as the start of a range
+        ("[--/]", "-./", ",0"),
+        ("[^--/]", ",0", "-./"),
+        ("[---]", "-", ",."),
+        ("[a-c--/]", "abc-./", ",d"),
+        // `-` that can't be in a range
+        ("[a-]", "a-", "b"),
+        ("[a-c-e]", "abc-e", "d"),
+        ("[a-&&-a]", "a-", "b&"),
+        // `]` as the start of a range
+        ("[]-a]", "]^_`a", r"-\b"),
+        // `~~` is not an operator
+        ("[a~~b]", "a~b", "c"),
+    ];
+    for (class, matching, not_matching) in cases {
+        let re = RegexBuilder::new(class)
+            .oniguruma_mode(true)
+            .build()
+            .unwrap();
+        for c in matching.chars() {
+            assert!(re.is_match(&c.to_string()).unwrap(), "{class} on {c}");
+        }
+        for c in not_matching.chars() {
+            assert!(!re.is_match(&c.to_string()).unwrap(), "{class} on {c}");
+        }
+    }
+}
+
+#[test]
 fn oniguruma_swapped_quantifier_order_is_possessive() {
     let re = RegexBuilder::new("x{3,0}x")
         .oniguruma_mode(true)
