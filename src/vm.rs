@@ -427,7 +427,7 @@ impl ClassSeqMatcher {
         ix: usize,
         slots: &mut SeqSlots,
     ) -> Option<usize> {
-        self.run(&self.elems, s, ix, slots).map(|end| end - ix)
+        Self::run(&self.elems, s, ix, slots).map(|end| end - ix)
     }
 
     /// Returns `true` when the sequence certainly fails at `ix`: its first
@@ -452,7 +452,6 @@ impl ClassSeqMatcher {
     /// take-then-skip, lazy skip-then-take — leftmost-first, like the engine.
     /// `slots` is `Copy`, so a failed branch restores it by assignment.
     fn run<S: HaystackInput + ?Sized>(
-        &self,
         elems: &[SeqElem],
         s: &S,
         mut pos: usize,
@@ -479,20 +478,20 @@ impl ClassSeqMatcher {
                     let rest = &elems[i + 1..];
                     let snapshot = *slots;
                     if *greedy {
-                        if let Some(p) = self.run(inner, s, pos, slots) {
-                            if let Some(end) = self.run(rest, s, p, slots) {
+                        if let Some(p) = Self::run(inner, s, pos, slots) {
+                            if let Some(end) = Self::run(rest, s, p, slots) {
                                 return Some(end);
                             }
                         }
                         *slots = snapshot;
-                        return self.run(rest, s, pos, slots);
+                        return Self::run(rest, s, pos, slots);
                     } else {
-                        if let Some(end) = self.run(rest, s, pos, slots) {
+                        if let Some(end) = Self::run(rest, s, pos, slots) {
                             return Some(end);
                         }
                         *slots = snapshot;
-                        let p = self.run(inner, s, pos, slots)?;
-                        return self.run(rest, s, p, slots);
+                        let p = Self::run(inner, s, pos, slots)?;
+                        return Self::run(rest, s, p, slots);
                     }
                 }
                 SeqElem::Lit(lit) => {

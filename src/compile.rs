@@ -3160,6 +3160,41 @@ mod tests {
     fn recursive_call_sites_share_a_body_within_the_program_limit() {
         let pattern = r"(?<c>a|\(\g<c>\)|\[\g<c>\]|<\g<c>>)";
         let prog = compile_prog_with_cap(pattern, 64).unwrap();
+
+        assert_eq!(prog.len(), 40, "prog: {:?}", prog);
+
+        assert_matches!(prog[0], Save(0));
+
+        fn assert_capture_group_instructions(prog: &Vec<Insn>, start_pc: usize) -> usize {
+            assert_matches!(prog[start_pc], SaveCaptureGroupStart(1));
+            assert_matches!(prog[start_pc + 1], Split(val1, val2) if val1 == start_pc + 2 && val2 == start_pc + 4);
+            assert_matches!(prog[start_pc + 2], Lit(ref l) if l == "a");
+            assert_matches!(prog[start_pc + 3], Jmp(val) if val == start_pc + 17);
+            assert_matches!(prog[start_pc + 4], Split(val1, val2) if val1 == start_pc + 5 && val2 == start_pc + 9);
+            assert_matches!(prog[start_pc + 5], Lit(ref l) if l == "(");
+            assert_matches!(prog[start_pc + 6], Call(0));
+            assert_matches!(prog[start_pc + 7], Lit(ref l) if l == ")");
+            assert_matches!(prog[start_pc + 8], Jmp(val) if val == start_pc + 17);
+            assert_matches!(prog[start_pc + 9], Split(val1, val2) if val1 == start_pc + 10 && val2 == start_pc + 14);
+            assert_matches!(prog[start_pc + 10], Lit(ref l) if l == "[");
+            assert_matches!(prog[start_pc + 11], Call(0));
+            assert_matches!(prog[start_pc + 12], Lit(ref l) if l == "]");
+            assert_matches!(prog[start_pc + 13], Jmp(val) if val == start_pc + 17);
+            assert_matches!(prog[start_pc + 14], Lit(ref l) if l == "<");
+            assert_matches!(prog[start_pc + 15], Call(0));
+            assert_matches!(prog[start_pc + 16], Lit(ref l) if l == ">");
+            assert_matches!(prog[start_pc + 17], Save(3));
+            start_pc + 18
+        }
+
+        let next_pc = assert_capture_group_instructions(&prog, 1);
+        assert_matches!(prog[next_pc], Save(1));
+        assert_matches!(prog[next_pc + 1], End);
+
+        let next_pc = assert_capture_group_instructions(&prog, next_pc + 2);
+        assert_matches!(prog[next_pc], Return(0));
+        assert_eq!(next_pc, 39);
+
         // The shared body after End also counts towards the limit.
         let err = compile_prog_with_cap(pattern, prog.len() - 1).unwrap_err();
         assert!(
