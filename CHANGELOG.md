@@ -11,6 +11,7 @@ with the exception that 0.x versions can break between minor versions.
 ### Changed
 ### Fixed
 - In Oniguruma mode, `--` and `~~` in a character class are no longer read as the set operators of the `regex` crate. `[+--]` is now the range from `+` to `-`, as in Oniguruma, and `[a~~b]` matches `~`. A `-` before `&&`, like in `[a-&&-a]`, is now a literal `-` instead of an error, and `[]-a]` is now the range from `]` to `a`. Without Oniguruma mode nothing changes.
+- A `\G` that fails to match no longer ends the search too early. `\Aa*\G` now matches the empty string at the start of `aa`, and `(?<=\Ga)b` finds the `b` of `xab` in a search from position 1. Both used to find nothing. (#371)
 
 ## [0.22.0] - 2026-12-21
 ### Added
