@@ -1334,6 +1334,31 @@ fn find_not_empty_rejects_consumed_empty_not_reported_empty() {
 }
 
 #[test]
+fn failed_prev_match_end_anchor_keeps_trying() {
+    // The repeat after `\A` still has to give back what it took
+    assert_eq!(find(r"\Aa*\G", "aa"), Some((0, 0)));
+    assert_eq!(find(r"\Aa*\Ga*b", "aab"), Some((0, 3)));
+    assert_eq!(find(r"\A.?\G\w", "ab"), Some((0, 1)));
+
+    // A `\G` in a lookbehind can match from a later start position
+    let find_from = |re: &str, text: &str, pos: usize| {
+        let mat = common::regex(re).find_from_pos(text, pos).unwrap();
+        mat.map(|m| (m.start(), m.end()))
+    };
+    assert_eq!(find_from(r"(?<=\Ga)b", "xab", 1), Some((2, 3)));
+    assert_eq!(find_from(r"(?<=\G.)c", "abc", 1), Some((2, 3)));
+    assert_eq!(find_from(r"(?<=\Ga)b", "xaab", 1), None);
+
+    // An optional repeat can be skipped at a later start position
+    assert_eq!(find(r"(?:a*+\G)??b", "ab"), Some((1, 2)));
+    assert_eq!(find(r"(?:\Gc)?b", "ab"), Some((1, 2)));
+
+    // `\G` itself still only matches at the start of the search
+    assert_eq!(find(r"a*+\G", "ab"), None);
+    assert_eq!(find(r"\Gb", "ab"), None);
+}
+
+#[test]
 fn find_from_pos_past_end_wrap() {
     let re = RegexBuilder::new(r"^(<{7})(?:\s+(\S.*?))?$\n?")
         .oniguruma_mode(true)

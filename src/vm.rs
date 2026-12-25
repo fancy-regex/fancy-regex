@@ -2324,9 +2324,18 @@ fn run_with<S: HaystackInput + ?Sized, T>(
                         // If \G is at the start of the pattern, and we are performing a non-anchored
                         // search, then we can fail early instead of checking at each position in the
                         // haystack because \G will never match at any other position
-                        if at_start && state.stack.len() == 1 && !input.is_anchored() {
+                        if at_start
+                            && state.stack.len() == 1
+                            && !input.is_anchored()
+                            && matches!(
+                                prog.body.first(),
+                                Some(Insn::SplitUnanchored(..) | Insn::Seek(_))
+                            )
+                        {
                             // The only item on the stack is from the SplitUnanchored (or Seek)
-                            // instruction for non-anchored search.
+                            // instruction for non-anchored search. A program that starts with
+                            // `\A` has no such instruction, so there the item is a branch of the
+                            // pattern itself.
                             // We can safely return None immediately.
                             return Ok(None);
                         }

@@ -157,6 +157,9 @@ struct CallContext {
 struct Compiler<'a> {
     b: VMBuilder,
     options: CompileOptions,
+    /// Whether the pattern can still match at a later start position if a `\G` compiled now
+    /// fails. This is the case in an alternation, an optional repeat, a lookbehind and a
+    /// subroutine, so the VM must not end the search there.
     inside_alternation: bool,
     /// Map from group number to its Info node for subroutine expansion
     group_info_map: Map<usize, &'a Info<'a>>,
@@ -340,10 +343,16 @@ impl<'a> Compiler<'a> {
                 self.compile_group(info.start_group(), &info.children[0], hard)?;
             }
             Expr::Repeat { lo, hi, greedy, .. } => {
+                let was_inside_alternation = self.inside_alternation;
+                self.inside_alternation |= lo == 0;
                 self.compile_repeat(info, lo, hi, greedy, hard)?;
+                self.inside_alternation = was_inside_alternation;
             }
             Expr::LookAround(_, la) => {
+                let was_inside_alternation = self.inside_alternation;
+                self.inside_alternation |= la == LookBehind || la == LookBehindNeg;
                 self.compile_lookaround(info, la)?;
+                self.inside_alternation = was_inside_alternation;
             }
             Expr::Backref { group, casei } => {
                 self.b.add(Insn::Backref {
