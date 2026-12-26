@@ -1145,6 +1145,16 @@ impl<'a> Parser<'a> {
                     end
                 }
                 b'[' => {
+                    if oniguruma_mode && self.flag(FLAG_UNICODE) {
+                        if let Some((len, posix_class)) =
+                            parse_unicode_posix_bracket(&self.re[ix..])
+                        {
+                            range = range.after_non_char(&mut class);
+                            class.push_str(&posix_class);
+                            ix += len;
+                            continue;
+                        }
+                    }
                     nest += 1;
                     range = range.after_non_char(&mut class);
                     class.push('[');
@@ -2085,6 +2095,39 @@ pub(crate) fn make_ast_group(inner: Expr, name: Option<String>, ix: usize) -> Ex
 #[cfg(test)]
 pub(crate) fn make_group(inner: Expr) -> Expr {
     Expr::Group(Arc::new(inner))
+}
+
+/// Parse a POSIX bracket like `[:alpha:]` or `[:^alpha:]` at the start of `s`. Returns its length and
+/// a class with the characters it matches in Oniguruma, because in the regex crate POSIX brackets
+/// only match ASCII.
+fn parse_unicode_posix_bracket(s: &str) -> Option<(usize, String)> {
+    let content = s.strip_prefix("[:")?;
+    let content = &content[..content.find(":]")?];
+    let (negated, name) = match content.strip_prefix('^') {
+        Some(name) => (true, name),
+        None => (false, content),
+    };
+    // The last two are easier to describe by what they don't match
+    let (inverted, chars) = match name {
+        "alnum" => (false, r"\p{Alphabetic}\p{Nd}"),
+        "alpha" => (false, r"\p{Alphabetic}"),
+        "ascii" => (false, r"\x00-\x7F"),
+        "blank" => (false, r"\p{Zs}\t"),
+        "cntrl" => (false, r"\p{Cc}"),
+        "digit" => (false, r"\p{Nd}"),
+        "lower" => (false, r"\p{Lowercase}"),
+        "punct" => (false, r"\p{P}\p{S}"),
+        "space" => (false, r"\p{White_Space}"),
+        "upper" => (false, r"\p{Uppercase}"),
+        "word" => (false, r"\p{Alphabetic}\p{M}\p{Nd}\p{Pc}"),
+        "xdigit" => (false, r"0-9A-Fa-f"),
+        "graph" => (true, r"\p{White_Space}\p{Cc}\p{Cn}"),
+        "print" => (true, r"\p{Zl}\p{Zp}\p{Cc}\p{Cn}"),
+        _ => return None,
+    };
+    let caret = if negated != inverted { "^" } else { "" };
+    let len = "[:".len() + content.len() + ":]".len();
+    Some((len, format!("[{caret}{chars}]")))
 }
 
 fn remap_unicode_property_if_necessary(
