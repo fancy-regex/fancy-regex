@@ -36,8 +36,11 @@ use alloc::collections::BTreeMap as Map;
 #[cfg(feature = "std")]
 use std::collections::HashMap as Map;
 
+use regex_syntax::hir::{Class, Hir, HirKind};
+
 use crate::analyze::Info;
 use crate::compile::MAX_SUBROUTINE_RECURSION_DEPTH;
+use crate::to_hir::{parse_fragment, HirCtx};
 use crate::{Absent, Assertion, Expr};
 
 /// Cap on the number of nodes in the seek-pattern expression tree. Inlining a
@@ -118,21 +121,21 @@ pub(crate) fn expr_contains_positional_anchor(expr: &Expr) -> bool {
 /// must be stripped. Hard nodes are approximated so the result is safe to use as a prefilter
 /// (it may admit extra positions, but must not reject positions where a match is possible):
 /// - `Backref` / `SubroutineCall`: inline the referenced group's body (up to
-///   [`MAX_SUBROUTINE_RECURSION_DEPTH`]). For backrefs, positional anchors are dropped from the
-///   inlined body because a backref matches captured text, not a position. If inlining is not
-///   possible, emit a permissive `(?s:.){min_size,}?` placeholder.
+///   [`MAX_SUBROUTINE_RECURSION_DEPTH`]). For backrefs, positional anchors and word boundaries are
+///   dropped from the inlined body because a backref matches captured text, not a position. If
+///   inlining is not possible, emit a permissive `(?s:.){min_size,}?` placeholder.
 /// - `LookAround`, `KeepOut`, `ContinueFromPreviousMatchEnd`, `BacktrackingControlVerb`,
 ///   `BackrefExistsCondition`: dropped (zero-width).
 /// - `Absent`: repeater approximated as `(?s:.*?)`, expression by its `exp` branch.
 /// - `AtomicGroup` / `Group`: keep contents, discard the wrapper.
 /// - `Conditional`: union of `(condition + true_branch)` and `false_branch`.
 /// - `GeneralNewline`: explicit alternation accepted by regex-automata.
-/// - `Assertion`: kept unless dropped while inlining (`drop_word_boundaries`, or positional
-///   anchors for backref inlining); `\Z` keeps its trailing-newline consumption.
+/// - `Assertion`: kept unless dropped (`drop_word_boundaries`, or backref inlining); `\Z` keeps
+///   its trailing-newline consumption.
 ///
 /// `drop_word_boundaries` must be set when the seek pattern feeds a reverse DFA searching a
 /// Unicode haystack — regex-automata cannot evaluate word boundaries in reverse on Unicode input.
-/// It is left `false` for forward seeks.
+/// It is left `false` for forward seeks, where only the bodies inlined for backrefs drop them.
 pub(crate) fn build_seek_pattern<'a>(
     info: &Info<'a>,
     group_info_map: &Map<usize, &'a Info<'a>>,
@@ -327,8 +330,9 @@ fn build_seek_pattern_impl<'a>(
         }
         Expr::Backref { group, casei }
         | Expr::BackrefWithRelativeRecursionLevel { group, casei, .. } => {
-            // Inline the referenced group body; drop positional anchors because a backref matches
-            // captured text, not a position. Relative recursion level is irrelevant for seeking.
+            // Inline the referenced group body; drop anchors and word boundaries because a backref
+            // matches captured text, not a position. Relative recursion level is irrelevant for
+            // seeking.
             if depth < MAX_SUBROUTINE_RECURSION_DEPTH && !state.over_budget() {
                 if let Some(group_info) = group_info_map.get(group) {
                     if inlined_groups.contains(group) {
@@ -344,7 +348,7 @@ fn build_seek_pattern_impl<'a>(
                             inlined_groups,
                             SeekOptions {
                                 drop_positional_anchors: true,
-                                drop_word_boundaries: opts.drop_word_boundaries,
+                                drop_word_boundaries: true,
                             },
                             state,
                         );
@@ -584,10 +588,13 @@ fn is_empty(e: &Expr) -> bool {
     matches!(e, Expr::Empty)
 }
 
-fn wrap_casei(inner: Expr) -> Expr {
+/// Make `inner`, the body of a group, match everything that a case-insensitive backref to the
+/// group can match.
+fn wrap_casei(mut inner: Expr) -> Expr {
     if is_empty(&inner) {
         return Expr::Empty;
     }
+    widen_classes_for_casei(&mut inner);
     // If it's a simple literal, mark casei; otherwise use a non-capturing-style group via
     // serializing through a delegate wrapper of (?i:...).
     match inner {
@@ -601,6 +608,48 @@ fn wrap_casei(inner: Expr) -> Expr {
             }
         }
     }
+}
+
+/// Replace the classes that `(?i:...)` makes narrower with any character. `[^a]` can capture `A`,
+/// which a case-insensitive backref then matches as `a` or `A`, but `(?i:[^a])` excludes both.
+fn widen_classes_for_casei(expr: &mut Expr) {
+    if let Expr::Delegate {
+        inner,
+        casei: false,
+    } = expr
+    {
+        if !casei_flag_folds_class(inner) {
+            *expr = Expr::Any {
+                newline: true,
+                crlf: false,
+            };
+        }
+        return;
+    }
+    for child in expr.children_iter_mut() {
+        widen_classes_for_casei(child);
+    }
+}
+
+/// Whether `(?i:class)` matches the characters of `class` in every case. Also `true` if `class` is
+/// not a character class, and `false` if that can't be determined.
+fn casei_flag_folds_class(class: &str) -> bool {
+    let mut ctx = HirCtx::new(true, false);
+    let folded = match parse_fragment(class, &mut ctx).map(Hir::into_kind) {
+        Some(HirKind::Class(Class::Unicode(mut folded))) => {
+            if folded.try_case_fold_simple().is_err() {
+                return false;
+            }
+            folded
+        }
+        Some(HirKind::Class(Class::Bytes(_))) | None => return false,
+        Some(_) => return true,
+    };
+    let flagged = parse_fragment(&alloc::format!("(?i:{})", class), &mut ctx);
+    matches!(
+        flagged.as_ref().map(Hir::kind),
+        Some(HirKind::Class(Class::Unicode(flagged))) if *flagged == folded
+    )
 }
 
 fn clone_expr(e: &Expr) -> Expr {
@@ -713,6 +762,27 @@ mod tests {
         // Backref to a group that is only a positional anchor.
         // The group emits `^` (min_size=0); the backref drops `^` and emits nothing.
         assert_eq!(get_seek_pattern(r"(^)\1"), "^");
+    }
+
+    #[test]
+    fn seek_pattern_backref_drops_word_boundaries() {
+        // `(\bb)\1` matches `bb`, where there is no boundary before the second `b`.
+        assert_eq!(get_seek_pattern(r"(\bb)\1"), r"\bbb");
+        assert_eq!(get_seek_pattern(r"(a\B)\1"), r"a\Ba");
+        // a subroutine call evaluates the boundary again
+        assert_eq!(get_seek_pattern(r"(\bb)\g<1>"), r"\bb\bb");
+    }
+
+    #[test]
+    fn seek_pattern_casei_backref_to_negated_class() {
+        // `[^a]` can capture `A`, which `(?i:[^a])` excludes.
+        assert_eq!(get_seek_pattern(r"([^a])(?i:\1)"), "[^a](?i:(?s:.))");
+        assert_eq!(get_seek_pattern(r"(\P{Lu})(?i:\1)"), r"\P{lu}(?i:(?s:.))");
+        // no letter in the class, or all cases of each letter
+        assert_eq!(get_seek_pattern(r"([^,])(?i:\1)"), "[^,](?i:[^,])");
+        assert_eq!(get_seek_pattern(r"(\w)(?i:\1)"), r"\w(?i:\w)");
+        // `(?i:...)` adds the other case
+        assert_eq!(get_seek_pattern(r"([ab])(?i:\1)"), "[ab](?i:[ab])");
     }
 
     #[test]
