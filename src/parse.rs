@@ -806,7 +806,9 @@ impl<'a> Parser<'a> {
                         self.flag(FLAG_UNICODE),
                         in_class,
                     ),
-                    casei: self.flag(FLAG_CASEI),
+                    // Oniguruma doesn't fold case for a property outside of a class. Inside a
+                    // class, the flag of the whole class is used instead of this one.
+                    casei: self.flag(FLAG_CASEI) && !self.flag(FLAG_ONIGURUMA_MODE),
                 },
             )
         } else if b == b'K' && !in_class {
