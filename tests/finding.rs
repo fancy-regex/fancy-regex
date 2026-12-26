@@ -1447,6 +1447,47 @@ fn oniguruma_posix_brackets_are_unicode() {
 }
 
 #[test]
+fn oniguruma_properties_ignore_case_insensitive_flag() {
+    // (regex, characters it matches, characters it doesn't match), as in Oniguruma 6.9
+    let cases = [
+        (r"(?i)\p{Lu}", "AÉΣ", "aéσ1"),
+        (r"(?i)\P{Lu}", "aéσ1", "AÉΣ"),
+        (r"(?i)\p{^Lu}", "aéσ1", "AÉΣ"),
+        (r"(?i)\p{Ll}", "aéσ", "AÉΣ1"),
+        (r"(?i)\P{Ll}", "AÉΣ1", "aéσ"),
+        (r"(?i)\p{Upper}", "AÉ", "aé"),
+        (r"(?i)\p{Lower}", "aé", "AÉ"),
+        (r"(?i:\p{Lu})", "A", "a"),
+        // only the property ignores the flag
+        (r"(?i)b|\p{Lu}", "bBA", "a"),
+        // in a class, the flag still applies
+        (r"(?i)[\p{Lu}]", "Aa", "1"),
+        (r"(?i)[^\p{Lu}]", "1", "Aa"),
+    ];
+    for (re, matching, not_matching) in cases {
+        let regex = RegexBuilder::new(re).oniguruma_mode(true).build().unwrap();
+        for c in matching.chars() {
+            assert!(regex.is_match(&c.to_string()).unwrap(), "{re} on {c:?}");
+        }
+        for c in not_matching.chars() {
+            assert!(!regex.is_match(&c.to_string()).unwrap(), "{re} on {c:?}");
+        }
+    }
+
+    // A backreference to the property still ignores case
+    let re = RegexBuilder::new(r"(?i)(\p{Lu})-\1")
+        .oniguruma_mode(true)
+        .build()
+        .unwrap();
+    assert!(re.is_match("A-a").unwrap());
+    assert!(!re.is_match("a-A").unwrap());
+
+    // Without Oniguruma mode the flag applies, as in the regex crate
+    let re = RegexBuilder::new(r"(?i)\p{Lu}").build().unwrap();
+    assert!(re.is_match("a").unwrap());
+}
+
+#[test]
 fn oniguruma_swapped_quantifier_order_is_possessive() {
     let re = RegexBuilder::new("x{3,0}x")
         .oniguruma_mode(true)

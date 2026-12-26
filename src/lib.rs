@@ -1108,6 +1108,13 @@ impl RegexOptionsBuilder {
     /// the control character for *X*, e.g. `\ca` and `\C-a` match `\x01` and `\c?` matches
     /// `\x7F`.
     ///
+    /// # Case-insensitive Unicode properties
+    ///
+    /// With the `i` flag, `\p{...}` and `\P{...}` normally match by case folding, so
+    /// `(?i)\p{Lu}` matches `a` and `(?i)\P{Lu}` doesn't. In Oniguruma mode, the flag has no
+    /// effect on them outside of a character class, so `(?i)\p{Lu}` only matches uppercase
+    /// letters.
+    ///
     /// # Whitespace in hex escapes
     ///
     /// Inside a hex escape, `(?#...)` comments are normally skipped, and so are whitespace

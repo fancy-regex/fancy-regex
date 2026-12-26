@@ -13,6 +13,7 @@ with the exception that 0.x versions can break between minor versions.
 - In Oniguruma mode, `--` and `~~` in a character class are no longer read as the set operators of the `regex` crate. `[+--]` is now the range from `+` to `-`, as in Oniguruma, and `[a~~b]` matches `~`. A `-` before `&&`, like in `[a-&&-a]`, is now a literal `-` instead of an error, and `[]-a]` is now the range from `]` to `a`. Without Oniguruma mode nothing changes.
 - A variable-length lookbehind with a case-insensitive backreference to a negated class, like `([^a]+)-(?<=(?i:\1)-)` on `A-`, now matches. The search for where the lookbehind can start used `(?i:[^a])`, which excludes `A`. The experimental seek optimization skipped matches for the same reason, and also skipped a match when a backreference pointed to a group with a word boundary, like `(\bb)\1` on `bb`.
 - In Oniguruma mode, POSIX brackets like `[[:alpha:]]` now match by Unicode properties instead of only ASCII, as in Oniguruma, so `[[:alpha:]]` matches `é`. Without Oniguruma mode, or in the `Ascii` bytes mode, they are unchanged.
+- In Oniguruma mode, the `i` flag no longer changes what `\p{...}` and `\P{...}` match outside of a character class, as in Oniguruma. `(?i)\p{Lu}` used to match `a`, and `(?i)\P{Lu}` did not match it. Without Oniguruma mode nothing changes.
 
 ## [0.22.0] - 2026-12-21
 ### Added
