@@ -259,6 +259,14 @@ fn hard_variable_lookbehind_tries_all_candidates() {
 
 #[test]
 #[cfg(feature = "variable-lookbehinds")]
+fn hard_variable_lookbehind_with_casei_backref_to_negated_class() {
+    // `[^a]` captures `A`, which the backref matches again
+    assert_eq!(find(r"([^a]+)-(?<=(?i:\1)-)", "A-"), Some((0, 2)));
+    assert_eq!(find(r"([^a]+)-(?i:\1)(?<=-(?i:\1))", "A-a"), Some((0, 3)));
+}
+
+#[test]
+#[cfg(feature = "variable-lookbehinds")]
 fn hard_variable_lookbehind_collects_candidates_on_each_entry() {
     // The candidates collected for one hard lookbehind must not be reused when
     // a lookbehind is entered again at another position, or when another one
@@ -1421,6 +1429,49 @@ fn oniguruma_hyphen_and_tilde_in_class() {
 }
 
 #[test]
+fn oniguruma_posix_brackets_are_unicode() {
+    // (class, characters it matches, characters it doesn't match), as in Oniguruma 6.9
+    let cases = [
+        ("[[:alnum:]]", "aé٣Ⅷ", "_-²"),
+        ("[[:alpha:]]", "aéあⅧ", "1_٣"),
+        ("[[:^alpha:]]", "1_٣", "aéあ"),
+        ("[^[:alpha:]]", "1_٣", "aéあ"),
+        ("[[:ascii:]]", "a~\x7F", "é\u{80}"),
+        ("[[:blank:]]", " \t\u{A0}\u{3000}", "\na"),
+        ("[[:cntrl:]]", "\0\x7F\u{85}", "a\u{200B}"),
+        ("[[:digit:]]", "1٣", "a²"),
+        ("[[:graph:]]", "aé€\u{200B}", " \t\u{A0}\u{378}"),
+        ("[[:lower:]]", "aéª", "AÉ1"),
+        ("[[:print:]]", "aé \u{A0}", "\t\u{85}\u{2028}"),
+        ("[[:punct:]]", "!$€。", "a1 "),
+        ("[[:space:]]", " \n\u{85}\u{3000}", "a\u{200B}"),
+        ("[[:upper:]]", "AÉⅧ", "aé1"),
+        ("[[:word:]]", "aé_٣\u{301}", "-²"),
+        ("[[:xdigit:]]", "09afAF", "gＡ٣"),
+        // with other items
+        ("[_[:upper:]-z]", "_É-z", "aé"),
+        ("[[:alpha:]&&[^é]]", "aあ", "é1"),
+    ];
+    for (class, matching, not_matching) in cases {
+        let re = RegexBuilder::new(class)
+            .oniguruma_mode(true)
+            .build()
+            .unwrap();
+        for c in matching.chars() {
+            assert!(re.is_match(&c.to_string()).unwrap(), "{class} on {c:?}");
+        }
+        for c in not_matching.chars() {
+            assert!(!re.is_match(&c.to_string()).unwrap(), "{class} on {c:?}");
+        }
+    }
+
+    // Without Oniguruma mode they only match ASCII, as in the regex crate
+    let re = RegexBuilder::new("[[:alpha:]]").build().unwrap();
+    assert!(re.is_match("a").unwrap());
+    assert!(!re.is_match("é").unwrap());
+}
+
+#[test]
 fn oniguruma_swapped_quantifier_order_is_possessive() {
     let re = RegexBuilder::new("x{3,0}x")
         .oniguruma_mode(true)
@@ -1777,6 +1828,11 @@ fn seek_matches_identical_to_default() {
         (r"(\w+) \1", "hello hello world"),
         (r"(\w+) \1", "no match here"),
         (r"(a|b)\1", "aabb"),
+        // the backref does not check the word boundary again
+        (r"(\bb)\1", "a bb"),
+        (r"(a\B)\1", "aa"),
+        // `[^a]` captures `A`
+        (r"([^a])(?i:\1)", "Aa"),
         // lookahead
         (r"foo(?=bar)", "foobar"),
         (r"foo(?=bar)", "foobaz"),
