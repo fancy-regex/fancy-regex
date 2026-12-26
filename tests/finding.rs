@@ -259,6 +259,14 @@ fn hard_variable_lookbehind_tries_all_candidates() {
 
 #[test]
 #[cfg(feature = "variable-lookbehinds")]
+fn hard_variable_lookbehind_with_casei_backref_to_negated_class() {
+    // `[^a]` captures `A`, which the backref matches again
+    assert_eq!(find(r"([^a]+)-(?<=(?i:\1)-)", "A-"), Some((0, 2)));
+    assert_eq!(find(r"([^a]+)-(?i:\1)(?<=-(?i:\1))", "A-a"), Some((0, 3)));
+}
+
+#[test]
+#[cfg(feature = "variable-lookbehinds")]
 fn hard_variable_lookbehind_collects_candidates_on_each_entry() {
     // The candidates collected for one hard lookbehind must not be reused when
     // a lookbehind is entered again at another position, or when another one
@@ -1752,6 +1760,11 @@ fn seek_matches_identical_to_default() {
         (r"(\w+) \1", "hello hello world"),
         (r"(\w+) \1", "no match here"),
         (r"(a|b)\1", "aabb"),
+        // the backref does not check the word boundary again
+        (r"(\bb)\1", "a bb"),
+        (r"(a\B)\1", "aa"),
+        // `[^a]` captures `A`
+        (r"([^a])(?i:\1)", "Aa"),
         // lookahead
         (r"foo(?=bar)", "foobar"),
         (r"foo(?=bar)", "foobaz"),
