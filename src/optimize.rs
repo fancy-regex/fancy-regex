@@ -652,8 +652,15 @@ fn check_repeated_concat(child: &Expr, outer_lo: usize) -> bool {
         return false;
     };
 
-    is_unbounded_repeat(*prefix_lo, *prefix_hi, *prefix_greedy)
+    // Each iteration of `(?:A{p,}(?:M A{r,})?)+` starts with `A{p,}`, but only the
+    // first one keeps it in `A{p,}(?:M A{r,})*`. Dropping the others is only sound
+    // when p == 0: `(?:a+(?:ba+)?)+` must not match all of "ababa". A simple atom
+    // keeps captures out of the edges. Which of the two edges matched decides which
+    // group is set, and a backreference or a conditional can observe that.
+    *prefix_lo == 0
+        && is_unbounded_repeat(*prefix_lo, *prefix_hi, *prefix_greedy)
         && is_unbounded_repeat(*right_lo, *right_hi, *right_greedy)
+        && is_simple_seek_merge_atom(prefix_inner)
         && prefix_inner.as_ref() == right_inner.as_ref()
 }
 
@@ -1330,6 +1337,33 @@ mod tests {
         assert_eq!(
             optimized_pattern(r"(?:\s*\w?\s*)*"),
             r"(?:\s*(?:\w{1}\s*)*)?"
+        );
+    }
+
+    #[test]
+    fn ambiguous_concat_repeats_inside_quantifier_need_a_nullable_left_edge() {
+        // Every iteration needs its own `\w`, so the iterations can't be merged.
+        assert_eq!(
+            optimized_pattern(r"(?:\w+(?:-\w+)?)+"),
+            r"(?:\w+(?:-\w+)?)+"
+        );
+        assert_eq!(
+            optimized_pattern(r"(?:\w+\.?\w*)*"),
+            r"(?:\w+(?:\.{1}\w*)?)*"
+        );
+        assert_eq!(
+            optimized_pattern(r"(?:a{2,}(?:ba*)?)+"),
+            r"(?:a{2,}(?:ba*)?)+"
+        );
+        // Only the left edge has to be nullable.
+        assert_eq!(optimized_pattern(r"(?:a*(?:ba+)?)+"), r"a*(?:ba+)*");
+    }
+
+    #[test]
+    fn ambiguous_concat_repeats_inside_quantifier_with_capture_left_alone() {
+        assert_eq!(
+            optimized_pattern(r"(?:(a)*(?:b(a)*)?)+"),
+            r"(?:(a)*(?:b(a)*)?)+"
         );
     }
 

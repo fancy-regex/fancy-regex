@@ -132,6 +132,9 @@ duplicate captures or change which match is tried first.
 
 `check_repeated_concat` / `build_repeated_concat` apply a related factoring for a
 quantified whole group whose body already has the `[prefix, optional-tail]`
-shape. The rewrite is bottom-up and does not depend on whether the pattern is
-otherwise "fancy", so semantic correctness of the rewritten tree matters for all
-patterns.
+shape: `(?:A*(?:M A{r,})?)+` becomes `A*(?:M A{r,})*`. The left edge must be
+nullable, because the rewrite keeps it only once: every iteration of
+`(?:a+(?:ba+)?)+` has to start with an `a`, so it can't match all of `ababa`. The
+edges must repeat a simple atom, so that they contain no captures. The rewrite is
+bottom-up and does not depend on whether the pattern is otherwise "fancy", so
+semantic correctness of the rewritten tree matters for all patterns.

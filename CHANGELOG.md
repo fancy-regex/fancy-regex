@@ -16,6 +16,7 @@ with the exception that 0.x versions can break between minor versions.
 - In Oniguruma mode, POSIX brackets like `[[:alpha:]]` now match by Unicode properties instead of only ASCII, as in Oniguruma, so `[[:alpha:]]` matches `é`. Without Oniguruma mode, or in the `Ascii` bytes mode, they are unchanged.
 - A conditional that checks a capture group no longer misses matches which leave the group unset, like `(?:(b)|b)(?(1)c|a)` on `ba`. The group was matched by the delegate engine, which only tries the first way to match it.
 - In Oniguruma mode, the `i` flag no longer changes what `\p{...}` and `\P{...}` match outside of a character class, as in Oniguruma. `(?i)\p{Lu}` used to match `a`, and `(?i)\P{Lu}` did not match it. Without Oniguruma mode nothing changes.
+- A repeated group with a mandatory first part and an optional tail, like `(?:\w+(?:-\w+)?)+` or `(?:a+b?a*)*`, is no longer rewritten as if only its first iteration needed the mandatory part. `^(?:\w+(?:-\w+)?)+$` matched `a-b-c`. The rewrite now also leaves groups alone whose repeated parts contain captures, because a conditional or a backreference could see the difference.
 
 ## [0.22.0] - 2026-12-21
 ### Added

@@ -41,6 +41,25 @@ fn concat_repeats_keep_the_greedy_split_with_a_bounded_suffix() {
 }
 
 #[test]
+fn repeated_concat_keeps_the_minimum_of_each_iteration() {
+    assert_eq!(find(r"^(?:\w+(?:-\w+)?)+$", "a-b"), Some((0, 3)));
+    assert_eq!(find(r"^(?:\w+(?:-\w+)?)+$", "a-b-c"), None);
+    assert_eq!(find(r"^(?:\w+\.?\w*)+$", "a..b"), None);
+    assert_eq!(find(r"(?:a+(?:ba+)?)+", "ababa"), Some((0, 3)));
+    assert_eq!(find(r"(?:a+b?a*)*", "abb"), Some((0, 2)));
+    // on the VM
+    assert_eq!(find(r"^(?:a+(?:ba+)?)+(?!c)", "ababa"), Some((0, 3)));
+    // without a minimum on the left, the iterations can be merged
+    assert_eq!(find(r"^(?:a*(?:ba+)?)+$", "ababa"), Some((0, 5)));
+}
+
+#[test]
+fn repeated_concat_keeps_a_capture_that_a_conditional_checks() {
+    // The second iteration has to match its `a` with group 1.
+    assert_eq!(find(r"^(?:(a)*(?:(?(1)c|b)(a)*)?)+$", "bac"), Some((0, 3)));
+}
+
+#[test]
 fn star_around_lazy_repeat() {
     assert_eq!(find(r"(a+?)*", "aaaa"), Some((0, 4)));
     assert_eq!(find(r"(?:(?:a+?)?)*", "aaaa"), Some((0, 4)));
