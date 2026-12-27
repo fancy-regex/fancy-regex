@@ -433,6 +433,24 @@ fn captures_with_nested_keepout() {
 }
 
 #[test]
+fn conditional_backtracks_into_alternative_without_group() {
+    // The first alternative sets group 1, so the condition holds, but then the true branch
+    // doesn't match. The second alternative matches the same text without setting the group.
+    for (pattern, text) in [
+        (r"(?:(b)|b)(?(1)c|a)", "ba"),
+        (r"(?:(b)|\w)(?(1)c|a)", "ba"),
+        (r"(?:a(b)|(a)b)(?(1)c|a)", "aba"),
+        (r"(?:(?<quote>')|')(?(<quote>)c|a)", "'a"),
+        (r"(?>(?:(b)|b)(?(1)c|a))", "ba"),
+    ] {
+        let captures = common::regex(pattern).captures(text).unwrap();
+        let captures = captures.unwrap_or_else(|| panic!("{pattern} should match {text}"));
+        assert_eq!(captures.get(0).unwrap().as_str(), text, "{pattern}");
+        assert!(captures.get(1).is_none(), "{pattern}");
+    }
+}
+
+#[test]
 fn captures_with_conditional() {
     let captures = captures(r"^(?((ab))c|d)$", "abc");
     assert_eq!(captures.len(), 2);

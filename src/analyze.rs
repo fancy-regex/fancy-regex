@@ -133,6 +133,7 @@ struct SubroutineCallInfo {
 
 struct Analyzer<'a> {
     backrefs: &'a BitSet,
+    condition_groups: &'a BitSet,
     /// The next group number to assign when a new capture group is encountered.
     /// Starts at 0 or 1 depending on whether explicit capture group 0 is enabled,
     /// and increments for each capture group found during traversal.
@@ -324,7 +325,12 @@ impl<'a> Analyzer<'a> {
                 // If there's a backref to this group, we potentially have to backtrack within the
                 // group. E.g. with `(x|xy)\1` and input `xyxy`, `x` matches but then the backref
                 // doesn't, so we have to backtrack and try `xy`.
-                hard = child_info.hard | self.backrefs.contains(group);
+                // The same goes for a conditional that checks this group, which depends on
+                // whether the group took part in the match. E.g. with `(?:(x)|x)(?(1)y|z)` and
+                // input `xz`, we have to backtrack and match `x` without the group.
+                hard = child_info.hard
+                    | self.backrefs.contains(group)
+                    | self.condition_groups.contains(group);
                 children.push(child_info);
             }
             Expr::LookAround(ref child, la) => {
@@ -982,6 +988,7 @@ pub fn analyze<'a>(tree: &'a ExprTree, ctx: AnalyzeContext) -> Result<Info<'a>> 
 
     let mut analyzer = Analyzer {
         backrefs: &tree.backrefs,
+        condition_groups: &tree.condition_groups,
         next_group_number: start_group,
         group_info: Map::new(),
         subroutine_calls: Map::new(),
