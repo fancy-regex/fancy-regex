@@ -1240,12 +1240,14 @@ impl<'a> Compiler<'a> {
 
         // Build the forward regex for capture group extraction. It is only run
         // anchored (see vm.rs BackwardsDelegate) and exists precisely to report
-        // captures, so disable the prefilter but keep all capture groups.
+        // captures, so disable the prefilter but keep all capture groups. The
+        // reverse search has found a match that ends at the current position, so
+        // the longest match is the one that ends there.
         let forward_regex = if capture_groups.start() != capture_groups.end() {
             Some(compile_inner(
                 pattern,
                 &self.options,
-                DelegateUsage::anchored(true),
+                DelegateUsage::lookbehind_captures(),
             )?)
         } else {
             None
@@ -1425,6 +1427,9 @@ pub(crate) struct DelegateUsage {
     prefilter: bool,
     /// True if explicit capture-group spans must be reported by the engine.
     needs_captures: bool,
+    /// True if the engine should report the longest match instead of the
+    /// preferred one.
+    longest: bool,
 }
 
 impl DelegateUsage {
@@ -1435,6 +1440,7 @@ impl DelegateUsage {
         DelegateUsage {
             prefilter: true,
             needs_captures: true,
+            longest: false,
         }
     }
 
@@ -1446,6 +1452,7 @@ impl DelegateUsage {
         DelegateUsage {
             prefilter: false,
             needs_captures: true,
+            longest: false,
         }
     }
 
@@ -1455,6 +1462,19 @@ impl DelegateUsage {
         DelegateUsage {
             prefilter: false,
             needs_captures,
+            longest: false,
+        }
+    }
+
+    /// The engine that reports the captures of a variable-length lookbehind. Its
+    /// match has to end where the lookbehind ends, which is also the end of the
+    /// searched span, so it must not stop at a shorter match.
+    #[cfg(feature = "variable-lookbehinds")]
+    pub(crate) const fn lookbehind_captures() -> Self {
+        DelegateUsage {
+            prefilter: false,
+            needs_captures: true,
+            longest: true,
         }
     }
 }
@@ -1514,6 +1534,9 @@ pub(crate) fn options_to_raconfig(options: &CompileOptions, usage: DelegateUsage
         // repeatedly inside the backtracking VM. The reverse-NFA build cost is
         // therefore coupled to match speed; see the compile benches.
         config = config.auto_prefilter(false);
+    }
+    if usage.longest {
+        config = config.match_kind(regex_automata::MatchKind::All);
     }
     if !usage.needs_captures {
         // We only need to know whether (and where) the overall match is, via
