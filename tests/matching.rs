@@ -1530,6 +1530,21 @@ fn lookahead_is_atomic() {
     assert_match(r"(?=(x)|x)\1x", "xx");
 }
 
+#[test]
+fn lookbehind_is_atomic() {
+    // As for the lookahead: `a` has matched, so `(.)` must not be tried
+    assert_no_match(r"(?<=(a|(.)))\2", "aa");
+    assert_no_match(r"(?<=(a)|(b)|(.))\3", "aa");
+    assert_match(r"(?<=((.)|a))\2", "aa");
+}
+
+#[cfg(feature = "variable-lookbehinds")]
+#[test]
+fn variable_length_lookbehind_tries_every_start() {
+    // group 1 is `a` first, but only `ca` comes again
+    assert_match(r"(?<=(.|ca))\1", "caca");
+}
+
 #[cfg(feature = "variable-lookbehinds")]
 #[test]
 fn variable_lookbehind_leading_assertion() {

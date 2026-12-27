@@ -936,9 +936,13 @@ impl<'a> Compiler<'a> {
     fn compile_positive_lookaround(&mut self, inner: &Info<'_>, la: LookAround) -> Result<()> {
         let save = self.new_local();
         self.b.add(Insn::Save(save))?;
-        // A lookahead is atomic: once it has matched, a later failure must not backtrack
-        // into it. Only the VM backtracks, so a delegated (easy) lookahead needs no cut.
-        let atomic = la == LookAhead && inner.hard;
+        // A lookaround is atomic: once it has matched, a later failure must not backtrack
+        // into it. Only the VM backtracks, so a delegated (easy) lookaround needs no cut.
+        // A lookbehind needs none without capture groups, because nothing after it can tell
+        // in which way it matched. A variable-length lookbehind is not cut either: engines
+        // differ in which start position they try first, so the others stay reachable.
+        let has_captures = inner.start_group() != inner.end_group();
+        let atomic = inner.hard && (la == LookAhead || (inner.const_size && has_captures));
         if atomic {
             self.b.add(Insn::BeginAtomic)?;
         }
