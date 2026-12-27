@@ -215,6 +215,16 @@ impl<'a> Parser<'a> {
                 b'{' => {
                     match self.parse_repeat(ix) {
                         Ok((next, lo, hi, fixed)) => {
+                            // Outside Oniguruma mode (which swaps the limits
+                            // and makes the repeat possessive, below), an
+                            // interval whose minimum exceeds its maximum is
+                            // a syntax error, as documented for
+                            // `oniguruma_mode`. Return the error directly:
+                            // going through `parse_repeat`'s error path
+                            // would treat the `{` as a literal instead.
+                            if hi < lo && !self.flag(FLAG_ONIGURUMA_MODE) {
+                                return Err(Error::ParseError(ix, ParseError::InvalidRepeat));
+                            }
                             ix = next - 1;
                             (lo, hi, true, fixed)
                         }
@@ -3929,6 +3939,28 @@ mod tests {
         assert_eq!(parse_oniguruma("(?i:)*").unwrap(), Expr::Empty);
         assert_eq!(parse_oniguruma("(?s:)+").unwrap(), Expr::Empty);
         assert_eq!(parse_oniguruma("(?x: (?i:) * )").unwrap(), Expr::Empty);
+    }
+
+    #[test]
+    fn swapped_order_quantifier_rejected_outside_oniguruma_mode() {
+        // The docs promise a syntax error when the minimum exceeds the
+        // maximum; only Oniguruma mode swaps the limits (see below).
+        for pattern in ["x{3,0}", "x{3,2}", "x{3,2}?", "x{3,2}+", "(?:x){2,1}"] {
+            assert!(
+                matches!(
+                    Expr::parse_tree(pattern),
+                    Err(crate::Error::ParseError(
+                        _,
+                        crate::ParseError::InvalidRepeat
+                    ))
+                ),
+                "{pattern} should be rejected outside Oniguruma mode"
+            );
+        }
+        // In-order and open-ended intervals still parse.
+        p("x{2,3}");
+        p("x{2,}");
+        p("x{,2}");
     }
 
     #[test]
