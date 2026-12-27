@@ -18,6 +18,7 @@ with the exception that 0.x versions can break between minor versions.
 - In Oniguruma mode, the `i` flag no longer changes what `\p{...}` and `\P{...}` match outside of a character class, as in Oniguruma. `(?i)\p{Lu}` used to match `a`, and `(?i)\P{Lu}` did not match it. Without Oniguruma mode nothing changes.
 - A repeated group with a mandatory first part and an optional tail, like `(?:\w+(?:-\w+)?)+` or `(?:a+b?a*)*`, is no longer rewritten as if only its first iteration needed the mandatory part. `^(?:\w+(?:-\w+)?)+$` matched `a-b-c`. The rewrite now also leaves groups alone whose repeated parts contain captures, because a conditional or a backreference could see the difference.
 - Positive lookbehinds of a fixed length are now atomic, like positive lookaheads since 0.20.1: once a lookbehind has matched, a later failure no longer backtracks into it to try another way of matching it. For example `(?<=(a|(.)))\2` no longer matches in `aa`.
+- A capture group in a variable-length lookbehind now reports the text that it has in a match which ends where the lookbehind ends. `(?<=(a|ab))x` on `abx` reported `a` for group 1 instead of `ab`.
 
 ## [0.22.0] - 2026-12-21
 ### Added

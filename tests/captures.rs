@@ -976,6 +976,21 @@ fn variable_lookbehind_captures_followed_by_earlier_assertion() {
     assert_match(caps2.get(1), "b", 3, 4);
 }
 
+#[cfg(feature = "variable-lookbehinds")]
+#[test]
+fn variable_lookbehind_captures_end_at_the_lookbehind_end() {
+    // `a` alone doesn't reach the `x`
+    let caps = captures(r"(?<=(a|ab))x", "abx");
+    assert_match(caps.get(1), "ab", 0, 2);
+
+    let caps = captures(r"(?<=(a|ab)(c|bcd)?)x", "abcdx");
+    assert_match(caps.get(1), "a", 0, 1);
+    assert_match(caps.get(2), "bcd", 1, 4);
+
+    let caps = captures(r"(?<=(\w+?))x", "abx");
+    assert_match(caps.get(1), "b", 1, 2);
+}
+
 #[test]
 fn captures_easy() {
     let caps = common::assert_captures(r"(\d+)-(\d+)", "abc 123-456 def").unwrap();
