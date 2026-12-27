@@ -160,7 +160,7 @@ struct Compiler<'a> {
     /// Whether the pattern can still match at a later start position if a `\G` compiled now
     /// fails. This is the case in an alternation, an optional repeat, a lookbehind and a
     /// subroutine, so the VM must not end the search there.
-    inside_alternation: bool,
+    can_match_at_later_start: bool,
     /// Map from group number to its Info node for subroutine expansion
     group_info_map: Map<usize, &'a Info<'a>>,
     /// The context of each subroutine, by index. A context is registered before
@@ -343,16 +343,16 @@ impl<'a> Compiler<'a> {
                 self.compile_group(info.start_group(), &info.children[0], hard)?;
             }
             Expr::Repeat { lo, hi, greedy, .. } => {
-                let was_inside_alternation = self.inside_alternation;
-                self.inside_alternation |= lo == 0;
+                let could_match_at_later_start = self.can_match_at_later_start;
+                self.can_match_at_later_start |= lo == 0;
                 self.compile_repeat(info, lo, hi, greedy, hard)?;
-                self.inside_alternation = was_inside_alternation;
+                self.can_match_at_later_start = could_match_at_later_start;
             }
             Expr::LookAround(_, la) => {
-                let was_inside_alternation = self.inside_alternation;
-                self.inside_alternation |= la == LookBehind || la == LookBehindNeg;
+                let could_match_at_later_start = self.can_match_at_later_start;
+                self.can_match_at_later_start |= la == LookBehind || la == LookBehindNeg;
                 self.compile_lookaround(info, la)?;
-                self.inside_alternation = was_inside_alternation;
+                self.can_match_at_later_start = could_match_at_later_start;
             }
             Expr::Backref { group, casei } => {
                 self.b.add(Insn::Backref {
@@ -410,7 +410,7 @@ impl<'a> Compiler<'a> {
                 self.b.add(Insn::ContinueFromPreviousMatchEnd {
                     at_start: info.start_group() <= 1
                         && info.min_pos_in_group == 0
-                        && !self.inside_alternation,
+                        && !self.can_match_at_later_start,
                 })?;
             }
             Expr::Conditional { .. } => {
@@ -530,7 +530,7 @@ impl<'a> Compiler<'a> {
     fn compile_subroutines(&mut self) -> Result<()> {
         // A body can be entered from anywhere, so a `\G` in it is never at the
         // start of the pattern.
-        self.inside_alternation = true;
+        self.can_match_at_later_start = true;
         // Compiling a body can register more calls.
         let mut id = 0;
         while id < self.calls.len() {
@@ -554,8 +554,8 @@ impl<'a> Compiler<'a> {
     where
         F: FnMut(&mut Compiler, usize) -> Result<()>,
     {
-        let was_inside_alternation = self.inside_alternation;
-        self.inside_alternation = true;
+        let could_match_at_later_start = self.can_match_at_later_start;
+        self.can_match_at_later_start = true;
         let mut jmps = Vec::new();
         let mut last_pc = usize::MAX;
         for i in 0..count {
@@ -584,7 +584,7 @@ impl<'a> Compiler<'a> {
         for jmp_pc in jmps {
             self.b.set_jmp_target(jmp_pc, next_pc);
         }
-        self.inside_alternation = was_inside_alternation;
+        self.can_match_at_later_start = could_match_at_later_start;
         Ok(())
     }
 
@@ -605,8 +605,8 @@ impl<'a> Compiler<'a> {
         // conditional fails, that it wouldn't jump to the "false" branch.
         self.b.add(Insn::BeginAtomic)?;
 
-        let was_inside_alternation = self.inside_alternation;
-        self.inside_alternation = true;
+        let could_match_at_later_start = self.can_match_at_later_start;
+        self.can_match_at_later_start = true;
 
         let split_pc = self.b.pc();
         // add the split instruction - we will update it's second pc later
@@ -635,7 +635,7 @@ impl<'a> Compiler<'a> {
         // update the jump target for jumping over the false branch
         self.b.set_jmp_target(jump_over_false_pc, self.b.pc());
 
-        self.inside_alternation = was_inside_alternation;
+        self.can_match_at_later_start = could_match_at_later_start;
 
         Ok(())
     }
@@ -1970,7 +1970,7 @@ pub fn compile(info: &Info<'_>, options: CompileOptions) -> Result<Prog> {
     let mut c = Compiler {
         b: VMBuilder::new(info.end_group(), options.max_prog_size),
         options,
-        inside_alternation: false,
+        can_match_at_later_start: false,
         group_info_map,
         calls: Vec::new(),
         current_call: None,
