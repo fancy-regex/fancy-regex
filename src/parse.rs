@@ -200,12 +200,14 @@ impl<'a> Parser<'a> {
         }
     }
 
+    // The bool reports whether a quantifier was consumed, so the caller can
+    // reject a second adjacent one outside Oniguruma mode.
     fn parse_quantifier(
         &mut self,
         ix: usize,
         start_ix: usize,
         child: Expr,
-    ) -> Result<(usize, Expr)> {
+    ) -> Result<(usize, Expr, bool)> {
         let mut ix = self.optional_whitespace(ix)?;
         if ix < self.re.len() {
             let (mut lo, mut hi, user_specified, fixed) = match self.re.as_bytes()[ix] {
@@ -230,11 +232,11 @@ impl<'a> Parser<'a> {
                         }
                         Err(_) => {
                             // Invalid repeat syntax, which results in `{` being treated as a literal
-                            return Ok((ix, child));
+                            return Ok((ix, child, false));
                         }
                     }
                 }
-                _ => return Ok((ix, child)),
+                _ => return Ok((ix, child, false)),
             };
             let mut skip = false;
             if !self.is_repeatable(&child) {
@@ -294,7 +296,7 @@ impl<'a> Parser<'a> {
                 atomic_group = true;
             }
             if skip {
-                return Ok((ix, child));
+                return Ok((ix, child, true));
             } else {
                 let mut node = Expr::Repeat {
                     child: Box::new(child),
@@ -305,16 +307,16 @@ impl<'a> Parser<'a> {
                 if atomic_group {
                     node = Expr::AtomicGroup(Box::new(node));
                 }
-                return Ok((ix, node));
+                return Ok((ix, node, true));
             }
         }
-        Ok((ix, child))
+        Ok((ix, child, false))
     }
 
     fn parse_piece(&mut self, ix: usize, depth: usize) -> Result<(usize, Expr)> {
         let start = ix;
         let (ix, child) = self.parse_atom(ix, depth)?;
-        let (mut ix, mut repeat) = self.parse_quantifier(ix, start, child)?;
+        let (mut ix, mut repeat, quantified) = self.parse_quantifier(ix, start, child)?;
         if self.flag(FLAG_ONIGURUMA_MODE) {
             // Oniguruma allows expressions like `\s{1,2}{0,1}` to mean `(?:\s{1,2})?`.
             // Each additional adjacent quantifier wraps the previous result in
@@ -333,7 +335,7 @@ impl<'a> Parser<'a> {
                 let before = ix;
                 // Pass the start of the piece, so that a quantifier after a dropped
                 // `(?:)` repeat is dropped too instead of having nothing to target
-                let (next_ix, next_repeat) = self.parse_quantifier(ix, start, repeat)?;
+                let (next_ix, next_repeat, _) = self.parse_quantifier(ix, start, repeat)?;
                 ix = next_ix;
                 repeat = next_repeat;
                 if ix == before {
@@ -344,6 +346,20 @@ impl<'a> Parser<'a> {
                 if adjacent > MAX_ADJACENT_QUANTIFIERS || depth >= MAX_RECURSION {
                     return Err(Error::ParseError(ix, ParseError::RecursionExceeded));
                 }
+            }
+        } else if quantified {
+            // Outside Oniguruma mode a second adjacent quantifier has
+            // nothing to target. `*`, `+` and `?` already error that way
+            // when the next piece is parsed; a valid `{...}` interval
+            // would otherwise be read as literal text (e.g. `a{3}{2}`
+            // matching `aaa{2}`), contrary to the documented rejection
+            // of adjacent quantifiers. An invalid interval stays literal.
+            let next = self.optional_whitespace(ix)?;
+            if next < self.re.len()
+                && self.re.as_bytes()[next] == b'{'
+                && self.parse_repeat(next).is_ok()
+            {
+                return Err(Error::ParseError(next, ParseError::TargetNotRepeatable));
             }
         }
         Ok((ix, repeat))
@@ -4374,6 +4390,32 @@ mod tests {
             r"(?(?=\d)\w|!)",
             "Parsing error at position 3: Target of repeat operator is invalid",
         );
+    }
+
+    #[test]
+    fn adjacent_brace_quantifier_is_rejected_outside_oniguruma_mode() {
+        // Documented for `oniguruma_mode`: outside it, adjacent quantifiers
+        // like `a{3}{2}` are rejected, as `a**` already is. The second
+        // interval must not silently become literal text.
+        assert_error(
+            "a{3}{2}",
+            "Parsing error at position 4: Target of repeat operator is invalid",
+        );
+        assert_error(
+            "a*{3}",
+            "Parsing error at position 2: Target of repeat operator is invalid",
+        );
+        assert_error(
+            "a{2}?{3}",
+            "Parsing error at position 5: Target of repeat operator is invalid",
+        );
+        assert_error(
+            "(?x)a{2} {3}",
+            "Parsing error at position 9: Target of repeat operator is invalid",
+        );
+        // A brace that is not a valid interval stays literal text.
+        p("a{2}{x}");
+        p("a{2}{");
     }
 
     #[test]
