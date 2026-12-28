@@ -10,6 +10,7 @@ with the exception that 0.x versions can break between minor versions.
 ### Added
 ### Changed
 ### Fixed
+- A pattern with a `{0}` group and a trailing positive lookahead now reports the correct captures. `x(a){0}(y)(?=z)` on `xyz` reported an empty match for group 1 and nothing for group 2, instead of `y` for group 2.
 - In Oniguruma mode, `--` and `~~` in a character class are no longer read as the set operators of the `regex` crate. `[+--]` is now the range from `+` to `-`, as in Oniguruma, and `[a~~b]` matches `~`. A `-` before `&&`, like in `[a-&&-a]`, is now a literal `-` instead of an error, and `[]-a]` is now the range from `]` to `a`. Without Oniguruma mode nothing changes.
 - A `\G` that fails to match no longer ends the search too early. `\Aa*\G` now matches the empty string at the start of `aa`, and `(?<=\Ga)b` finds the `b` of `xab` in a search from position 1. Both used to find nothing. (#371)
 - A variable-length lookbehind with a case-insensitive backreference to a negated class, like `([^a]+)-(?<=(?i:\1)-)` on `A-`, now matches. The search for where the lookbehind can start used `(?i:[^a])`, which excludes `A`. The experimental seek optimization skipped matches for the same reason, and also skipped a match when a backreference pointed to a group with a word boundary, like `(\bb)\1` on `bb`.

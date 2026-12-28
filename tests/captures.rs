@@ -1289,3 +1289,13 @@ fn capture_names_with_unrestricted_group_names() {
     assert_eq!(names[2], Some("baz-qux"));
     assert_eq!(names.len(), 3);
 }
+
+#[test]
+fn capture_after_zero_repeated_group_with_trailing_lookahead() {
+    // The trailing lookahead is rewritten to an explicit group 0, which shifts the group numbers
+    let regex = common::regex(r"x(a){0}(y)(?=z)");
+    let caps = regex.captures("xyz").unwrap().expect("matched");
+    assert_eq!(caps.get(0).unwrap().as_str(), "xy");
+    assert!(caps.get(1).is_none());
+    assert_eq!(caps.get(2).unwrap().as_str(), "y");
+}
