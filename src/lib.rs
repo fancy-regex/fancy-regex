@@ -376,12 +376,12 @@ impl CapturesImpl {
                 explicit_capture_group_0,
                 zero_rep_groups,
             } => {
+                // the zero-repeated groups have the numbers of the delegated pattern
+                let i = i + usize::from(*explicit_capture_group_0);
                 if zero_rep_groups.contains(i) {
                     return None;
                 }
-                locations
-                    .get_group(i + if *explicit_capture_group_0 { 1 } else { 0 })
-                    .map(|span| (span.start, span.end))
+                locations.get_group(i).map(|span| (span.start, span.end))
             }
             CapturesImpl::Fancy { saves } => {
                 let slot = i * 2;
