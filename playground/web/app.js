@@ -259,7 +259,7 @@ class FancyRegexPlayground {
                 captureSet.captures.forEach((capture, index) => {
                     let groupDisplay = `Group ${index}`;
                     if (capture.name)
-                        groupDisplay += ` / ${capture.name}`;
+                        groupDisplay += ` / ${this.escapeHtml(capture.name)}`;
                     let captureResult;
                     if (capture.text !== null)
                         captureResult = `"${this.escapeHtml(capture.text)}" (${capture.start}-${capture.end})`;
@@ -297,13 +297,13 @@ class FancyRegexPlayground {
         
         sortedMatches.forEach((match, index) => {
             const matchText = originalText.substr(match.start, match.end);
-            highlightedTextChunks.push(originalText.substr(match.end, latestOffset));
+            highlightedTextChunks.push(this.escapeHtml(originalText.substr(match.end, latestOffset)));
             highlightedTextChunks.push(
                 /*html*/`<span class="match-highlight" title="Match ${sortedMatches.length - index}: ${match.start}-${match.end}">${this.escapeHtml(matchText)}</span>`
             );
             latestOffset = match.start;
         });
-        highlightedTextChunks.push(originalText.substr(0, latestOffset));
+        highlightedTextChunks.push(this.escapeHtml(originalText.substr(0, latestOffset)));
         const highlightedText = highlightedTextChunks.reverse().join('');
 
         this.elements.highlightedText.innerHTML = highlightedText;
