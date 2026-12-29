@@ -425,6 +425,25 @@ fn keepout_in_lookarounds_match_in_correct_place() {
 }
 
 #[test]
+fn last_keepout_sets_the_match_start() {
+    for (pattern, haystack, expected) in [
+        (r"(?:x|a\K)b\K(?!d)c", "abc", Some((2, 3))),
+        (r"(?:a\K)?b\K(?!c)", "ab", Some((2, 2))),
+        (r"(?:\Ka)*b\K(?!c)", "aab", Some((3, 3))),
+        (r"(?=\K)a\K(?!c)", "a", Some((1, 1))),
+        (r"(?=a\K)\Ka(?!c)", "a", Some((0, 1))),
+        (r"(?:a\K)?b\K(?!d)(?=c)", "abc", Some((2, 2))),
+        // the `\K` before the last one is in the group which is called
+        (r"\g<x>b\K(?!d)(?<x>\Ka|c)", "abc", Some((2, 3))),
+        // without a second `\K`
+        (r"ab\K(?!d)c", "abc", Some((2, 3))),
+    ] {
+        let found = common::assert_optimize_same(pattern, haystack);
+        assert_eq!(found, expected, "{pattern} on {haystack:?}");
+    }
+}
+
+#[test]
 fn find_no_matches_when_continuing_from_previous_match_end_and_no_match_at_start_of_text() {
     assert_eq!(find(r"\G(\d)\d", " 1122 33"), None);
 }

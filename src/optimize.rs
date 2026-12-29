@@ -834,6 +834,10 @@ fn optimize_keepout(tree: &mut ExprTree) -> bool {
     // The optimization requires that none of the prefix children (before the \K) contain
     // capture groups.  If they do, the new wrapper group would not be group 1, which
     // breaks the `explicit_capture_group_0` mechanism that reads the match span from group 1.
+    //
+    // It also requires that none of them can run another `\K`. That would set the start of
+    // group 0, so the VM would take the wrapper group for one that is already open, and would not
+    // set its start again. Such a pattern is hard with or without this rewrite.
 
     let Expr::Concat(ref mut children) = tree.expr else {
         return false;
@@ -850,6 +854,14 @@ fn optimize_keepout(tree: &mut ExprTree) -> bool {
         .iter()
         .any(|child| child.has_descendant_or_self(|e| matches!(e, Expr::Group(_))));
     if prefix_has_capture_groups {
+        return false;
+    }
+
+    // A subroutine call counts as well, because the group it calls can contain a `\K`.
+    let prefix_can_keep_out = children[..keepout_pos].iter().any(|child| {
+        child.has_descendant_or_self(|e| matches!(e, Expr::KeepOut | Expr::SubroutineCall(_)))
+    });
+    if prefix_can_keep_out {
         return false;
     }
 
@@ -1118,6 +1130,19 @@ mod tests {
             optimize(&mut optimized_tree, OptimizeOptions::default());
         assert_eq!(requires_capture_group_fixup, false);
         assert_eq!(&optimized_tree.expr, &tree.expr);
+    }
+
+    #[test]
+    fn keepout_with_prefix_keepout_left_alone() {
+        // The `\K` in the prefix sets the start of group 0 before our wrapper would.
+        for pattern in [r"(?:a\K)?b\Kc", r"(?=a\K)\Kab", r"\g<x>b\K(?<x>\Ka)"] {
+            let tree = Expr::parse_tree(pattern).unwrap();
+            let mut optimized_tree = tree.clone();
+            let requires_capture_group_fixup =
+                optimize(&mut optimized_tree, OptimizeOptions::default());
+            assert_eq!(requires_capture_group_fixup, false, "{pattern}");
+            assert_eq!(&optimized_tree.expr, &tree.expr, "{pattern}");
+        }
     }
 
     #[test]

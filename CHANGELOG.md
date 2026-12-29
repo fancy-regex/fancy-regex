@@ -10,6 +10,7 @@ with the exception that 0.x versions can break between minor versions.
 ### Added
 ### Changed
 ### Fixed
+- When a match goes through more than one `\K`, the last one now always sets the start of the match. `(?:a\K)?b\K(?!c)` on `ab` reported `b` instead of an empty match after it, because of an optimization which didn't expect a `\K` before the one it replaces.
 - A pattern with a `{0}` group and a trailing positive lookahead now reports the correct captures. `x(a){0}(y)(?=z)` on `xyz` reported an empty match for group 1 and nothing for group 2, instead of `y` for group 2.
 - In Oniguruma mode, `--` and `~~` in a character class are no longer read as the set operators of the `regex` crate. `[+--]` is now the range from `+` to `-`, as in Oniguruma, and `[a~~b]` matches `~`. A `-` before `&&`, like in `[a-&&-a]`, is now a literal `-` instead of an error, and `[]-a]` is now the range from `]` to `a`. Without Oniguruma mode nothing changes.
 - A `\G` that fails to match no longer ends the search too early. `\Aa*\G` now matches the empty string at the start of `aa`, and `(?<=\Ga)b` finds the `b` of `xab` in a search from position 1. Both used to find nothing. (#371)

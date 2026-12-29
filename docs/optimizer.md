@@ -61,8 +61,10 @@ positive lookahead is present, merges both into a single wrapper:
 
 Safety: capture groups in the prefix would renumber ahead of the new wrapper and
 break the mechanism that reads the match span from group 1, so those cases are
-left alone. The pass is root-concat-level (or the specific lookahead form) and
-is not applied to self-recursive trees.
+left alone. So are prefixes with another `\K` or a subroutine call (which can run
+one), because it would set the match start before the wrapper does. The pass is
+root-concat-level (or the specific lookahead form) and is not applied to
+self-recursive trees.
 
 #### Nested repeats (`optimize_nested_repeats`)
 
