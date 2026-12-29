@@ -2133,3 +2133,34 @@ fn oniguruma_octal_escape_or_backreference() {
         .build()
         .is_err());
 }
+
+#[test]
+fn end_text_ignore_trailing_newlines_followed_by_more() {
+    // `\Z` does not consume the newlines after it, so the rest of the pattern can still match them
+    for (pattern, haystack, expected) in [
+        (r"a\Z\n", "a\n", Some((0, 2))),
+        (r"\Z\n", "a\n", Some((1, 2))),
+        (r"\w\Z\b", "a b\n", Some((2, 3))),
+        (r"(?:x|\Z)\s", "a\n", Some((1, 2))),
+        (r"(?:\n\Z){2}", "a\n\n", Some((1, 3))),
+        (r"(\n\Z)\1", "a\n\n", Some((1, 3))),
+        (r"(?R)a\Z\r\n", "a\r\n", Some((0, 3))),
+        (r"a\Z", "ab a\n", Some((3, 4))),
+        (r"a\Z\n", "a\nb", None),
+    ] {
+        let found = common::assert_seek_same(pattern, haystack);
+        assert_eq!(found, expected, "{pattern} on {haystack:?}");
+    }
+}
+
+#[test]
+#[cfg(feature = "variable-lookbehinds")]
+fn end_text_ignore_trailing_newlines_in_hard_variable_lookbehind() {
+    // `\Z` also matches before the trailing newlines, not only at the end of the text
+    assert_eq!(find(r"(a+)(?<=\1\Z)", "aa\n"), Some((0, 2)));
+    assert_eq!(find(r"(a+)(?<=\1\Z)\n", "aa\n"), Some((0, 3)));
+    assert_eq!(find(r"(a+)(?<!\1\Z)\n", "aa\n"), None);
+    assert_eq!(find(r"(?R)(a+)(?<=\1\Z)\r\n", "aa\r\n"), Some((0, 4)));
+    assert_eq!(find(r"(a+)(?<=\1\Z)", "aa"), Some((0, 2)));
+    assert_eq!(find(r"(a+)(?<=\1\Z)", "aa\nb"), None);
+}

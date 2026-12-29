@@ -20,6 +20,7 @@ with the exception that 0.x versions can break between minor versions.
 - A repeated group with a mandatory first part and an optional tail, like `(?:\w+(?:-\w+)?)+` or `(?:a+b?a*)*`, is no longer rewritten as if only its first iteration needed the mandatory part. `^(?:\w+(?:-\w+)?)+$` matched `a-b-c`. The rewrite now also leaves groups alone whose repeated parts contain captures, because a conditional or a backreference could see the difference.
 - Positive lookbehinds of a fixed length are now atomic, like positive lookaheads since 0.20.1: once a lookbehind has matched, a later failure no longer backtracks into it to try another way of matching it. For example `(?<=(a|(.)))\2` no longer matches in `aa`.
 - A capture group in a variable-length lookbehind now reports the text that it has in a match which ends where the lookbehind ends. `(?<=(a|ab))x` on `abx` reported `a` for group 1 instead of `ab`.
+- A lookbehind with a backreference before a `\Z`, like `(a+)(?<=\1\Z)` on `aa\n`, now matches before the trailing newlines. The search for where the lookbehind can start required the end of the text. The experimental seek optimization skipped matches in which something follows a `\Z`, like `a\Z\n` on `a\n`, because its pattern let the `\Z` consume the newlines.
 
 ## [0.22.0] - 2026-12-21
 ### Added
