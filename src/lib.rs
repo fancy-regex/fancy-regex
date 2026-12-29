@@ -2201,6 +2201,8 @@ impl Regex {
         limit: usize,
         mut rep: R,
     ) -> Result<Cow<'t, str>> {
+        let limit = if limit == 0 { usize::MAX } else { limit };
+
         // If we know that the replacement doesn't have any capture expansions,
         // then we can fast path. The fast path can make a tremendous
         // difference:
@@ -2211,18 +2213,14 @@ impl Regex {
         //      replacements inside the replacement string. We just push it
         //      at each match and be done with it.
         if let Some(rep) = rep.no_expansion() {
-            let mut it = self.find_iter(text).enumerate().peekable();
+            let mut it = self.find_iter(text).take(limit).peekable();
             if it.peek().is_none() {
                 return Ok(Cow::Borrowed(text));
             }
             let mut new = String::with_capacity(text.len());
             let mut last_match = 0;
-            for (i, m) in it {
+            for m in it {
                 let m = m?;
-
-                if limit > 0 && i >= limit {
-                    break;
-                }
                 new.push_str(&text[last_match..m.start()]);
                 new.push_str(&rep);
                 last_match = m.end();
@@ -2233,18 +2231,14 @@ impl Regex {
 
         // The slower path, which we use if the replacement needs access to
         // capture groups.
-        let mut it = self.captures_iter(text).enumerate().peekable();
+        let mut it = self.captures_iter(text).take(limit).peekable();
         if it.peek().is_none() {
             return Ok(Cow::Borrowed(text));
         }
         let mut new = String::with_capacity(text.len());
         let mut last_match = 0;
-        for (i, cap) in it {
+        for cap in it {
             let cap = cap?;
-
-            if limit > 0 && i >= limit {
-                break;
-            }
             // unwrap on 0 is OK because captures only reports matches
             let m = cap.get(0).unwrap();
             new.push_str(&text[last_match..m.start()]);
