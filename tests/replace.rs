@@ -80,3 +80,21 @@ fn replacen() {
     let regex = common::regex("bla");
     assert_eq!(regex.replacen("blablabla", 2, "foo"), "foofoobla");
 }
+
+#[test]
+fn replacen_stops_before_a_failing_search() {
+    let regex = fancy_regex::RegexBuilder::new(r"a|(x+x+)+(?>y)")
+        .backtrack_limit(1)
+        .build()
+        .unwrap();
+    let text = "axxxxy";
+    // The first match is cheap, but looking for a second exceeds the backtrack limit.
+    assert!(matches!(
+        regex.try_replacen(text, 2, "b"),
+        Err(fancy_regex::Error::RuntimeError(
+            fancy_regex::RuntimeError::BacktrackLimitExceeded
+        ))
+    ));
+    assert_eq!(regex.try_replacen(text, 1, "b").unwrap(), "bxxxxy");
+    assert_eq!(regex.try_replacen(text, 1, "[$0]").unwrap(), "[a]xxxxy");
+}
