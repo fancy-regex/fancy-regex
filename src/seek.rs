@@ -96,6 +96,18 @@ pub(crate) struct SeekOptions {
     pub(crate) drop_positional_anchors: bool,
     /// Drop word-boundary assertions (`\b`, `\B`, half boundaries) from the inlined body.
     pub(crate) drop_word_boundaries: bool,
+    /// Whether the seek pattern ends after this node, so that nothing else has to match there.
+    pub(crate) at_pattern_end: bool,
+}
+
+impl SeekOptions {
+    /// Options for a node which is followed by another part of the seek pattern.
+    fn not_at_pattern_end(self) -> Self {
+        SeekOptions {
+            at_pattern_end: false,
+            ..self
+        }
+    }
 }
 
 /// Returns `true` if the expression tree contains a positional anchor that depends on
@@ -130,8 +142,9 @@ pub(crate) fn expr_contains_positional_anchor(expr: &Expr) -> bool {
 /// - `AtomicGroup` / `Group`: keep contents, discard the wrapper.
 /// - `Conditional`: union of `(condition + true_branch)` and `false_branch`.
 /// - `GeneralNewline`: explicit alternation accepted by regex-automata.
-/// - `Assertion`: kept unless dropped (`drop_word_boundaries`, or backref inlining); `\Z` keeps
-///   its trailing-newline consumption.
+/// - `Assertion`: kept unless dropped (`drop_word_boundaries`, or backref inlining). `\Z` is
+///   approximated as `\n*$` at the end of a forward seek pattern and dropped anywhere else, because
+///   it doesn't consume the newlines: what follows it has to match at the same position.
 ///
 /// `drop_word_boundaries` must be set when the seek pattern feeds a reverse DFA searching a
 /// Unicode haystack — regex-automata cannot evaluate word boundaries in reverse on Unicode input.
@@ -152,6 +165,9 @@ pub(crate) fn build_seek_pattern<'a>(
         SeekOptions {
             drop_positional_anchors: false,
             drop_word_boundaries,
+            // A reverse DFA has to end its match at the position of the lookbehind, which can
+            // be before the trailing newlines.
+            at_pattern_end: !drop_word_boundaries,
         },
         &mut state,
     );
@@ -250,6 +266,7 @@ fn build_seek_pattern_impl<'a>(
     match info.expr {
         Expr::Empty | Expr::DefineGroup { .. } => Expr::Empty,
         Expr::Assertion(assertion) => match assertion {
+            Assertion::EndTextIgnoreTrailingNewlines { .. } if !opts.at_pattern_end => Expr::Empty,
             Assertion::EndTextIgnoreTrailingNewlines { crlf: false } => Expr::Delegate {
                 inner: String::from(r"\n*$"),
                 casei: false,
@@ -279,10 +296,17 @@ fn build_seek_pattern_impl<'a>(
             | Assertion::EndLine { .. } => Expr::Assertion(*assertion),
         },
         Expr::Concat(_) => {
+            let last = info.children.len().saturating_sub(1);
             let parts: Vec<Expr> = info
                 .children
                 .iter()
-                .map(|c| {
+                .enumerate()
+                .map(|(i, c)| {
+                    let opts = if i == last {
+                        opts
+                    } else {
+                        opts.not_at_pattern_end()
+                    };
                     build_seek_pattern_impl(c, group_info_map, depth, inlined_groups, opts, state)
                 })
                 .collect();
@@ -314,6 +338,12 @@ fn build_seek_pattern_impl<'a>(
             }
         }
         Expr::Repeat { lo, hi, .. } => {
+            // Another iteration can follow, unless there is at most one.
+            let opts = if *hi > 1 {
+                opts.not_at_pattern_end()
+            } else {
+                opts
+            };
             let child = if info.children.is_empty() {
                 Expr::Empty
             } else {
@@ -349,6 +379,7 @@ fn build_seek_pattern_impl<'a>(
                             SeekOptions {
                                 drop_positional_anchors: true,
                                 drop_word_boundaries: true,
+                                at_pattern_end: false,
                             },
                             state,
                         );
@@ -422,7 +453,7 @@ fn build_seek_pattern_impl<'a>(
                     group_info_map,
                     depth,
                     inlined_groups,
-                    opts,
+                    opts.not_at_pattern_end(),
                     state,
                 )
             } else {
@@ -849,7 +880,17 @@ mod tests {
     fn seek_pattern_backref_with_end_text_ignore_trailing_newlines() {
         // Backref to a group that ends with \Z: \Z is a positional anchor and should be
         // dropped when inlining the group body for the backref.
-        assert_eq!(get_seek_pattern(r"(a\Z)\1"), r"a\n*$a\n*");
+        assert_eq!(get_seek_pattern(r"(a\Z)\1"), r"aa\n*");
+    }
+
+    #[test]
+    fn seek_pattern_end_text_ignore_trailing_newlines_not_at_end() {
+        // \Z doesn't consume the trailing newlines, so it must not take them from what follows.
+        assert_eq!(get_seek_pattern(r"abc\Z\n"), r"abc\n");
+        assert_eq!(get_seek_pattern(r"(?R)abc\Z\n"), r"abc\n");
+        assert_eq!(get_seek_pattern(r"(?:a\Z|b)\n"), r"(?:a|b)\n");
+        assert_eq!(get_seek_pattern(r"(?:a\Z)?"), r"(?:a\n*$)??");
+        assert_eq!(get_seek_pattern(r"(?:\n\Z){2}"), r"\n{2}?");
     }
 
     #[test]
