@@ -1173,7 +1173,8 @@ impl<'a> Parser<'a> {
                     end
                 }
                 b'[' => {
-                    if oniguruma_mode && self.flag(FLAG_UNICODE) {
+                    if oniguruma_mode && self.flag(FLAG_UNICODE) && !self.flag(FLAG_POSIX_IS_ASCII)
+                    {
                         if let Some((len, posix_class)) =
                             parse_unicode_posix_bracket(&self.re[ix..])
                         {
