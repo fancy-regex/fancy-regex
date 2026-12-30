@@ -484,8 +484,11 @@ impl RegexSet {
         let mut seen_pattern_indices = PatternSet::new(self.regexes.len());
 
         while search_start <= match_range.end {
+            // Search the full haystack tail so seek patterns that include a hoisted
+            // trailing lookahead can inspect past `match_range.end`. Each candidate
+            // is then verified against the original `input` range below.
             let ra_input = RaInput::new(haystack.as_bytes())
-                .range(search_start..match_range.end)
+                .range(search_start..haystack.len())
                 .anchored(if input.is_anchored() {
                     Anchored::Yes
                 } else {
@@ -495,9 +498,12 @@ impl RegexSet {
                 return Ok(None);
             };
             let match_start = candidate.start();
+            if match_start > match_range.end {
+                return Ok(None);
+            }
             let overlapping_input = RaInput::new(haystack.as_bytes())
                 .anchored(Anchored::Yes)
-                .range(match_start..match_range.end);
+                .range(match_start..haystack.len());
             seen_pattern_indices.clear();
             {
                 let mut cache_guard = self.overlapping_cache_pool.get();
@@ -879,6 +885,43 @@ mod tests {
 
         assert!(set
             .find_input(RegexInput::new("a").from_pos(2))
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn find_input_range_allows_trailing_lookahead_past_range_end() {
+        let set = RegexSet::new([r"foo(?=bar)", r"(?=(foo))\1(?=bar)"]).unwrap();
+        let matches: alloc::vec::Vec<_> = set
+            .find_input(RegexInput::new("foobar").range(0..3))
+            .unwrap()
+            .unwrap()
+            .map(|m| {
+                let m = m.unwrap();
+                (m.pattern(), m.start(), m.end())
+            })
+            .collect();
+        assert_eq!(matches, alloc::vec![(0, 0, 3), (1, 0, 3)]);
+
+        assert!(set
+            .find_input(RegexInput::new("foobar").range(0..2))
+            .unwrap()
+            .is_none());
+
+        let greedy_set = RegexSet::new([r"a+(?=a)", r"bar"]).unwrap();
+        let matches: alloc::vec::Vec<_> = greedy_set
+            .find_input(RegexInput::new("aaaabar").range(0..2))
+            .unwrap()
+            .unwrap()
+            .map(|m| {
+                let m = m.unwrap();
+                (m.pattern(), m.start(), m.end())
+            })
+            .collect();
+        assert_eq!(matches, alloc::vec![(0, 0, 2)]);
+
+        assert!(greedy_set
+            .find_input(RegexInput::new("zzzbar").range(0..2))
             .unwrap()
             .is_none());
     }

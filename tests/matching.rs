@@ -319,6 +319,32 @@ fn is_match_input_respects_anchored() {
 }
 
 #[test]
+fn seek_respects_range_with_trailing_lookahead() {
+    let re = RegexBuilder::new(r"(?=(foo))\1(?=bar)")
+        .seek(true)
+        .build()
+        .unwrap();
+    assert!(re
+        .is_match_input(RegexInput::new("foobar").range(0..3))
+        .unwrap());
+    assert_eq!(
+        re.find_input(RegexInput::new("foobar").range(0..3))
+            .unwrap()
+            .map(|m| (m.start(), m.end())),
+        Some((0, 3))
+    );
+    assert!(!re
+        .is_match_input(RegexInput::new("foobar").range(0..2))
+        .unwrap());
+    assert!(!re
+        .is_match_input(RegexInput::new("xxxfoobar").range(0..2))
+        .unwrap());
+    assert!(!re
+        .is_match_input(RegexInput::new("xxxfoobar").range(0..3))
+        .unwrap());
+}
+
+#[test]
 fn backtrack_limit_hit_when_not_seeking() {
     // Disable the seek pre-filter so the backtracking VM actually explores all positions and
     // hits the limit.  With seek enabled the engine would correctly determine there is no `c`

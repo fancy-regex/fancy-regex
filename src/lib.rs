@@ -70,7 +70,7 @@ mod vm;
 use crate::analyze::can_compile_as_anchored;
 use crate::analyze::{analyze, AnalyzeContext};
 use crate::compile::{compile, CompileOptions};
-use crate::optimize::{optimize, OptimizeOptions};
+use crate::optimize::{optimize_with_outcome, OptimizeOutcome};
 use crate::parse::{ExprTree, NamedGroups, Parser};
 use crate::parse_flags::*;
 #[cfg(feature = "leftmost_longest")]
@@ -168,6 +168,50 @@ pub struct Regex {
     named_groups: Arc<NamedGroups>,
 }
 
+/// Lazy VM fallback for wrapped regexes whose trailing positive lookahead was
+/// hoisted into the delegated pattern.
+///
+/// When `RegexInput::range` ends before the end of the haystack, the delegated
+/// `regex-automata` search cannot both constrain group 0 to `range.end` and let
+/// the hoisted lookahead inspect past `range.end`. Falling back to the VM
+/// preserves exact lookahead and backtracking semantics without affecting the
+/// common full-haystack fast path.
+struct RangeFallback {
+    options: RegexOptions,
+    #[cfg(feature = "std")]
+    compiled: std::sync::Mutex<Option<(Arc<Prog>, usize)>>,
+}
+
+impl RangeFallback {
+    fn new(options: &RegexOptions) -> Self {
+        Self {
+            options: options.clone(),
+            #[cfg(feature = "std")]
+            compiled: std::sync::Mutex::new(None),
+        }
+    }
+
+    fn get_or_compile(&self, pattern: &str) -> Result<(Arc<Prog>, usize)> {
+        #[cfg(feature = "std")]
+        {
+            let mut guard = self
+                .compiled
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some((prog, n_groups)) = guard.as_ref() {
+                return Ok((Arc::clone(prog), *n_groups));
+            }
+            let compiled = Regex::compile_fancy_prog(pattern, &self.options)?;
+            *guard = Some((Arc::clone(&compiled.0), compiled.1));
+            Ok(compiled)
+        }
+        #[cfg(not(feature = "std"))]
+        {
+            Regex::compile_fancy_prog(pattern, &self.options)
+        }
+    }
+}
+
 // Separate enum because we don't want to expose any of this
 #[derive(Clone)]
 enum RegexImpl {
@@ -185,6 +229,9 @@ enum RegexImpl {
         /// return None even though they exist in the regex-automata engine
         /// for correct group-counting.
         zero_rep_groups: BitSet,
+        /// Present when a trailing positive lookahead was hoisted into `inner`,
+        /// allowing exact VM fallback when `RegexInput::range().end < haystack.len()`.
+        range_fallback: Option<Arc<RangeFallback>>,
     },
     Fancy {
         prog: Arc<Prog>,
@@ -1470,21 +1517,22 @@ impl Regex {
         #[cfg(feature = "leftmost_longest")]
         let leftmost_longest = options.leftmost_longest;
 
-        let requires_capture_group_fixup = if !options.should_optimize() {
+        let outcome = if !options.should_optimize() {
             // Optimization is disabled, either because the user explicitly asked
             // for it (`RegexOptionsBuilder::optimize(false)`) or because
             // `find_not_empty` is set — in that case the pattern is always
             // compiled via the VM anyway, and having the last instruction of the
             // expression not be at the end of capture group 0 ruins the empty
             // match checking logic. Compile the tree as-is.
-            false
+            OptimizeOutcome::default()
         } else {
             // try to optimize the expression tree so that a hard pattern could become easy
             // with a fixup of the capture groups. `find_not_empty` is passed through so
             // the KeepOut/trailing-lookahead rewrites (which would make the pattern
             // delegatable, and the Wrap path can't reject empty matches) are skipped.
-            optimize(&mut tree, OptimizeOptions { find_not_empty })
+            optimize_with_outcome(&mut tree, !find_not_empty)
         };
+        let requires_capture_group_fixup = outcome.explicit_capture_group_0;
         let info = analyze(
             &tree,
             AnalyzeContext {
@@ -1543,6 +1591,9 @@ impl Regex {
                 Some(hir) => compile::compile_inner_from_hir(&hir, &compile_options, usage)?,
                 None => compile::compile_inner(&re_cooked, &compile_options, usage)?,
             };
+            let range_fallback = outcome
+                .hoisted_trailing_lookahead
+                .then(|| Arc::new(RangeFallback::new(options)));
             return Ok(Regex {
                 inner: RegexImpl::Wrap {
                     inner,
@@ -1550,6 +1601,7 @@ impl Regex {
                     explicit_capture_group_0: requires_capture_group_fixup,
                     delegated_pattern: re_cooked,
                     zero_rep_groups: hir_ctx.into_zero_rep_groups(),
+                    range_fallback,
                 },
                 named_groups: Arc::new(tree.named_groups),
             });
@@ -1584,6 +1636,53 @@ impl Regex {
             },
             named_groups: Arc::new(tree.named_groups),
         })
+    }
+
+    fn compile_fancy_prog(pattern: &str, options: &RegexOptions) -> Result<(Arc<Prog>, usize)> {
+        let mut tree = Expr::parse_tree_with_flags(pattern, options.compute_flags())?;
+        if options.should_optimize() {
+            // Skip KeepOut and trailing-lookahead hoisting so the lookahead stays
+            // a real VM lookaround, while keeping safe repeat normalizations.
+            optimize_with_outcome(&mut tree, false);
+        }
+        let info = analyze(
+            &tree,
+            AnalyzeContext {
+                explicit_capture_group_0: false,
+                find_not_empty: options.hard_regex_runtime_options.find_not_empty,
+                disallow_empty_match_at_eof_after_newline: options
+                    .hard_regex_runtime_options
+                    .disallow_empty_match_at_eof_after_newline,
+                allow_input_assertion_overrides: options
+                    .hard_regex_runtime_options
+                    .allow_input_assertion_overrides,
+                #[cfg(feature = "leftmost_longest")]
+                leftmost_longest: options.leftmost_longest,
+            },
+        )?;
+        let mut prog = compile(
+            &info,
+            CompileOptions {
+                anchored: can_compile_as_anchored(&tree.expr),
+                contains_subroutines: tree.contains_subroutines,
+                seek_filter: options.seek_filter,
+                disallow_empty_match_at_eof_after_newline: options
+                    .hard_regex_runtime_options
+                    .disallow_empty_match_at_eof_after_newline,
+                bytes_mode: options.bytes_mode,
+                unicode: options.syntaxc.get_unicode()
+                    && !matches!(options.bytes_mode, BytesMode::Ascii),
+                delegate_size_limit: options.delegate_size_limit,
+                delegate_dfa_size_limit: options.delegate_dfa_size_limit,
+                delegate_dfa_skip_cache_capacity_check: options
+                    .delegate_dfa_skip_cache_capacity_check,
+                max_prog_size: options.max_prog_size,
+            },
+        )?;
+        if !options.should_optimize() {
+            prog.unanchored_first = None;
+        }
+        Ok((Arc::new(prog), info.end_group()))
     }
 
     /// Returns the original string of this regex.
@@ -1631,9 +1730,16 @@ impl Regex {
         input: RegexInput<'_, S>,
     ) -> Result<bool> {
         match &self.inner {
-            RegexImpl::Wrap { inner, .. } => {
+            RegexImpl::Wrap {
+                inner,
+                range_fallback,
+                ..
+            } => {
                 if input.is_done() {
                     Ok(false)
+                } else if range_fallback.is_some() && input.get_range().end < input.haystack().len()
+                {
+                    self.find_input_raw(&input, 0).map(|m| m.is_some())
                 } else {
                     Ok(inner.is_match(ra_input(&input)))
                 }
@@ -1749,9 +1855,24 @@ impl Regex {
         match &self.inner {
             RegexImpl::Wrap {
                 inner,
+                pattern,
                 explicit_capture_group_0,
+                range_fallback,
                 ..
             } => {
+                if let Some(fallback) = range_fallback {
+                    if input.get_range().end < input.haystack().len() {
+                        let (prog, _) = fallback.get_or_compile(pattern)?;
+                        let options = &fallback.options.hard_regex_runtime_options;
+                        #[allow(unused_mut)]
+                        let mut option_flags = option_flags;
+                        #[cfg(feature = "leftmost_longest")]
+                        if options.leftmost_longest {
+                            option_flags |= OPTION_LEFTMOST_LONGEST;
+                        }
+                        return vm::run_spans(&prog, input, option_flags, options);
+                    }
+                }
                 let delegated_input = ra_input(input);
                 let result = if !*explicit_capture_group_0 {
                     inner.search(&delegated_input).map(|m| (m.start(), m.end()))
@@ -1950,10 +2071,33 @@ impl Regex {
         match &self.inner {
             RegexImpl::Wrap {
                 inner,
+                pattern,
                 explicit_capture_group_0,
                 zero_rep_groups,
+                range_fallback,
                 ..
             } => {
+                if let Some(fallback) = range_fallback {
+                    if input.get_range().end < input.haystack().len() {
+                        let (prog, n_groups) = fallback.get_or_compile(pattern)?;
+                        let options = &fallback.options.hard_regex_runtime_options;
+                        #[allow(unused_mut)]
+                        let mut option_flags = option_flags;
+                        #[cfg(feature = "leftmost_longest")]
+                        if options.leftmost_longest {
+                            option_flags |= OPTION_LEFTMOST_LONGEST;
+                        }
+                        let result = vm::run(&prog, input, option_flags, options)?;
+                        return Ok(result.map(|mut saves| {
+                            saves.truncate(n_groups * 2);
+                            Captures {
+                                inner: CapturesImpl::Fancy { saves },
+                                named_groups,
+                                input: haystack,
+                            }
+                        }));
+                    }
+                }
                 // find_not_empty patterns are always compiled as Fancy, so find_not_empty is
                 // always false here.
                 let explicit = *explicit_capture_group_0;
@@ -3792,6 +3936,125 @@ mod tests {
                     .anchored(true)
             )
             .unwrap());
+    }
+
+    #[test]
+    fn wrapped_trailing_lookahead_respects_range_past_end() {
+        let re = Regex::new(r"foo(?=bar)").unwrap();
+        assert!(matches!(re.inner, RegexImpl::Wrap { .. }));
+        assert!(re
+            .is_match_input(RegexInput::new("foobar").range(0..3))
+            .unwrap());
+        assert_eq!(
+            re.find_input(RegexInput::new("foobar").range(0..3))
+                .unwrap()
+                .map(|m| (m.start(), m.end())),
+            Some((0, 3))
+        );
+        assert!(!re
+            .is_match_input(RegexInput::new("foobar").range(0..2))
+            .unwrap());
+
+        let cap_re = Regex::new(r"(foo)(?=bar)").unwrap();
+        assert!(matches!(cap_re.inner, RegexImpl::Wrap { .. }));
+        let caps = cap_re
+            .captures_input(RegexInput::new("foobar").range(0..3))
+            .unwrap()
+            .unwrap();
+        assert_eq!(caps.get(0).map(|m| m.as_str()), Some("foo"));
+        assert_eq!(caps.get(1).map(|m| m.as_str()), Some("foo"));
+
+        let keepout_re = Regex::new(r"a\Kfoo(?=bar)").unwrap();
+        assert!(matches!(keepout_re.inner, RegexImpl::Wrap { .. }));
+        assert_eq!(
+            keepout_re
+                .find_input(RegexInput::new("afoobar").range(0..4))
+                .unwrap()
+                .map(|m| (m.start(), m.end())),
+            Some((1, 4))
+        );
+        assert!(keepout_re
+            .find_input(RegexInput::new("afoobar").range(0..3))
+            .unwrap()
+            .is_none());
+        assert!(keepout_re
+            .find_input(RegexInput::new("afoobar").range(1..4))
+            .unwrap()
+            .is_none());
+
+        // Greedy prefix before trailing lookahead must still respect range.end
+        // while allowing the lookahead to inspect past range.end.
+        let greedy_re = Regex::new(r"a+(?=a)").unwrap();
+        assert!(matches!(greedy_re.inner, RegexImpl::Wrap { .. }));
+        assert_eq!(
+            greedy_re
+                .find_input(RegexInput::new("aaaa").range(0..2))
+                .unwrap()
+                .map(|m| (m.start(), m.end())),
+            Some((0, 2))
+        );
+
+        let backtrack_re = Regex::new(r"a+(?=ab)").unwrap();
+        assert!(matches!(backtrack_re.inner, RegexImpl::Wrap { .. }));
+        assert_eq!(
+            backtrack_re
+                .find_input(RegexInput::new("aaaab").range(0..4))
+                .unwrap()
+                .map(|m| (m.start(), m.end())),
+            Some((0, 3))
+        );
+
+        let bytes_re = RegexBuilder::new(r"foo(?=bar)")
+            .bytes_mode(crate::BytesMode::Ascii)
+            .build()
+            .unwrap();
+        assert!(matches!(bytes_re.inner, RegexImpl::Wrap { .. }));
+        assert_eq!(
+            bytes_re
+                .find_input(RegexInput::new(b"foobar".as_slice()).range(0..3))
+                .unwrap()
+                .map(|m| (m.start(), m.end())),
+            Some((0, 3))
+        );
+
+        let named_re = Regex::new(r"(?<word>foo)(?=bar)").unwrap();
+        assert!(matches!(named_re.inner, RegexImpl::Wrap { .. }));
+        let caps = named_re
+            .captures_input(RegexInput::new("foobar").range(0..3))
+            .unwrap()
+            .unwrap();
+        assert_eq!(caps.name("word").map(|m| m.as_str()), Some("foo"));
+
+        let zero_rep_re = Regex::new(r"x(a){0}(y)(?=z)").unwrap();
+        assert!(matches!(zero_rep_re.inner, RegexImpl::Wrap { .. }));
+        let caps = zero_rep_re
+            .captures_input(RegexInput::new("xyz").range(0..2))
+            .unwrap()
+            .unwrap();
+        assert_eq!(caps.get(0).map(|m| m.as_str()), Some("xy"));
+        assert_eq!(caps.get(1), None);
+        assert_eq!(caps.get(2).map(|m| m.as_str()), Some("y"));
+
+        let standalone_re = Regex::new(r"(?=bar)").unwrap();
+        assert!(matches!(standalone_re.inner, RegexImpl::Wrap { .. }));
+        assert_eq!(
+            standalone_re
+                .find_input(RegexInput::new("bar").range(0..0))
+                .unwrap()
+                .map(|m| (m.start(), m.end())),
+            Some((0, 0))
+        );
+
+        let iter_re = Regex::new(r"a(?=a)").unwrap();
+        assert!(matches!(iter_re.inner, RegexImpl::Wrap { .. }));
+        let spans: Vec<_> = iter_re
+            .find_iter_input(RegexInput::new("aaaa").range(0..3))
+            .map(|m| {
+                let m = m.unwrap();
+                (m.start(), m.end())
+            })
+            .collect();
+        assert_eq!(spans, vec![(0, 1), (1, 2), (2, 3)]);
     }
 
     #[test]
