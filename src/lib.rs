@@ -1752,10 +1752,7 @@ impl Regex {
                 explicit_capture_group_0,
                 ..
             } => {
-                let mut delegated_input = ra_input(input);
-                if input.is_anchored() {
-                    delegated_input = delegated_input.anchored(RaAnchored::Yes);
-                }
+                let delegated_input = ra_input(input);
                 let result = if !*explicit_capture_group_0 {
                     inner.search(&delegated_input).map(|m| (m.start(), m.end()))
                 } else {
@@ -1962,10 +1959,7 @@ impl Regex {
                 let explicit = *explicit_capture_group_0;
                 let zero_rep_groups = zero_rep_groups.clone();
                 let mut locations = inner.create_captures();
-                let mut delegated_input = ra_input(input);
-                if input.is_anchored() {
-                    delegated_input = delegated_input.anchored(RaAnchored::Yes);
-                }
+                let delegated_input = ra_input(input);
                 inner.captures(delegated_input, &mut locations);
                 Ok(locations.is_match().then_some(Captures {
                     inner: CapturesImpl::Wrap {
@@ -2316,6 +2310,9 @@ impl fmt::Display for DebugRegex<'_> {
 fn ra_input<'a, S: input::Input + ?Sized>(input: &'a RegexInput<'a, S>) -> RaInput<'a> {
     let mut ra_input = RaInput::new(input.haystack().as_bytes()).range(input.get_range());
     ra_input.set_start(input.effective_start());
+    if input.is_anchored() {
+        ra_input = ra_input.anchored(RaAnchored::Yes);
+    }
     ra_input
 }
 
@@ -3757,6 +3754,44 @@ mod tests {
                 .map(|m| (m.start(), m.end())),
             Some((1, 4))
         );
+    }
+
+    #[test]
+    fn is_match_input_honors_anchored_flag_for_wrapped_regex() {
+        for (pattern, haystack, match_pos) in [
+            ("abc", "zabc", 1),
+            (r"foo(?=bar)", "zfoobar", 1),
+            (r"foo\Kbar", "zfoobar", 1),
+        ] {
+            let regex = Regex::new(pattern).unwrap();
+            assert!(
+                matches!(regex.inner, RegexImpl::Wrap { .. }),
+                "{pattern:?} should use the wrapped engine"
+            );
+            assert!(regex.is_match_input(RegexInput::new(haystack)).unwrap());
+            assert!(!regex
+                .is_match_input(RegexInput::new(haystack).anchored(true))
+                .unwrap());
+            assert!(regex
+                .is_match_input(RegexInput::new(haystack).from_pos(match_pos).anchored(true))
+                .unwrap());
+        }
+
+        let bytes_regex = RegexBuilder::new("abc")
+            .bytes_mode(crate::BytesMode::Ascii)
+            .build()
+            .unwrap();
+        assert!(matches!(bytes_regex.inner, RegexImpl::Wrap { .. }));
+        assert!(!bytes_regex
+            .is_match_input(RegexInput::new(b"zabc".as_slice()).anchored(true))
+            .unwrap());
+        assert!(bytes_regex
+            .is_match_input(
+                RegexInput::new(b"zabc".as_slice())
+                    .from_pos(1)
+                    .anchored(true)
+            )
+            .unwrap());
     }
 
     #[test]

@@ -289,6 +289,36 @@ fn is_match_input_respects_range_without_slicing() {
 }
 
 #[test]
+fn is_match_input_respects_anchored() {
+    for (pattern, haystack, match_pos) in [
+        (r"abc", "zabc", 1),
+        (r"foo(?=bar)", "zfoobar", 1),
+        (r"(a)\1", "zaa", 1),
+    ] {
+        let re = common::regex(pattern);
+        assert!(
+            !re.is_match_input(RegexInput::new(haystack).anchored(true))
+                .unwrap(),
+            "{pattern:?} should not match anchored at 0 in {haystack:?}"
+        );
+        assert!(
+            re.is_match_input(RegexInput::new(haystack).from_pos(match_pos).anchored(true))
+                .unwrap(),
+            "{pattern:?} should match anchored at {match_pos} in {haystack:?}"
+        );
+        assert!(
+            re.is_match_input(
+                RegexInput::new(haystack)
+                    .range(match_pos..haystack.len())
+                    .anchored(true)
+            )
+            .unwrap(),
+            "{pattern:?} should match anchored at range start {match_pos} in {haystack:?}"
+        );
+    }
+}
+
+#[test]
 fn backtrack_limit_hit_when_not_seeking() {
     // Disable the seek pre-filter so the backtracking VM actually explores all positions and
     // hits the limit.  With seek enabled the engine would correctly determine there is no `c`
