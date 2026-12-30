@@ -1510,6 +1510,32 @@ fn oniguruma_posix_brackets_are_unicode() {
 }
 
 #[test]
+fn oniguruma_posix_brackets_with_posix_is_ascii() {
+    // (pattern, haystack, expected match)
+    let cases = [
+        ("[[:alpha:]]+", "aéb", Some("a")),
+        ("[[:^alpha:]]+", "1é_a", Some("1é_")),
+        ("[^[:alpha:]]+", "1é_a", Some("1é_")),
+        ("[_[:alnum:]]+", "a_1٣", Some("a_1")),
+        ("[[:upper:]]", "ÉA", Some("A")),
+        ("[[:word:]]+", "a_é", Some("a_")),
+        ("[[:space:]]", "\u{3000}", None),
+        // other Unicode classes still match non-ASCII
+        (r"[\p{Alphabetic}[:digit:]]+", "é1٣", Some("é1")),
+        (r"\w+", "aé", Some("aé")),
+    ];
+    for (pattern, haystack, expected) in cases {
+        let re = RegexBuilder::new(pattern)
+            .oniguruma_mode(true)
+            .oniguruma_posix_is_ascii(true)
+            .build()
+            .unwrap();
+        let found = re.find(haystack).unwrap().map(|m| m.as_str());
+        assert_eq!(found, expected, "{pattern} on {haystack:?}");
+    }
+}
+
+#[test]
 fn oniguruma_properties_ignore_case_insensitive_flag() {
     // (regex, characters it matches, characters it doesn't match), as in Oniguruma 6.9
     let cases = [

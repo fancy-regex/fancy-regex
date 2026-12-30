@@ -16,3 +16,5 @@ pub const FLAG_ONIGURUMA_MODE: u32 = 1 << 6;
 pub const FLAG_CRLF: u32 = 1 << 7;
 /// Flag bit for treating numbered groups as non-capturing when named groups exist
 pub const FLAG_IGNORE_NUMBERED_GROUPS_WHEN_NAMED_GROUPS_EXIST: u32 = 1 << 8;
+/// Flag bit for POSIX brackets like `[[:alpha:]]` only matching ASCII in Oniguruma mode
+pub const FLAG_POSIX_IS_ASCII: u32 = 1 << 9;

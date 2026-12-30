@@ -536,6 +536,7 @@ struct RegexOptions {
     /// Optional cap on the number of VM instructions emitted while compiling.
     max_prog_size: Option<usize>,
     oniguruma_mode: bool,
+    oniguruma_posix_is_ascii: bool,
     ignore_numbered_groups_when_named_groups_exist: bool,
     hard_regex_runtime_options: HardRegexRuntimeOptions,
     bytes_mode: BytesMode,
@@ -576,6 +577,7 @@ impl fmt::Debug for RegexOptions {
             )
             .field("max_prog_size", &self.max_prog_size)
             .field("oniguruma_mode", &self.oniguruma_mode)
+            .field("oniguruma_posix_is_ascii", &self.oniguruma_posix_is_ascii)
             .field(
                 "ignore_numbered_groups_when_named_groups_exist",
                 &self.ignore_numbered_groups_when_named_groups_exist,
@@ -602,6 +604,7 @@ impl Default for RegexOptions {
             delegate_dfa_skip_cache_capacity_check: true,
             max_prog_size: None,
             oniguruma_mode: false,
+            oniguruma_posix_is_ascii: false,
             ignore_numbered_groups_when_named_groups_exist: false,
             hard_regex_runtime_options: HardRegexRuntimeOptions::default(),
             bytes_mode: BytesMode::default(),
@@ -656,6 +659,8 @@ impl RegexOptions {
             FLAG_UNICODE,
         );
         let oniguruma_mode = Self::get_flag_value(self.oniguruma_mode, FLAG_ONIGURUMA_MODE);
+        let oniguruma_posix_is_ascii =
+            Self::get_flag_value(self.oniguruma_posix_is_ascii, FLAG_POSIX_IS_ASCII);
         let crlf = Self::get_flag_value(self.syntaxc.get_crlf(), FLAG_CRLF);
         let named_groups_only = Self::get_flag_value(
             self.ignore_numbered_groups_when_named_groups_exist,
@@ -668,6 +673,7 @@ impl RegexOptions {
             | dotnl
             | unicode
             | oniguruma_mode
+            | oniguruma_posix_is_ascii
             | crlf
             | named_groups_only
     }
@@ -1146,6 +1152,44 @@ impl RegexOptionsBuilder {
         self
     }
 
+    /// Make POSIX brackets only match ASCII characters in Oniguruma mode.
+    ///
+    /// In Oniguruma mode, POSIX brackets like `[[:alpha:]]` normally match by Unicode
+    /// properties, so `[[:alpha:]]` matches `é`. When this is set, they only match ASCII
+    /// characters, like with Oniguruma's `ONIG_OPTION_POSIX_IS_ASCII`.
+    ///
+    /// The Unicode classes are large, so patterns that use POSIX brackets compile several
+    /// times slower without this option. This is useful when the haystacks are known to be
+    /// ASCII, or when matching non-ASCII characters doesn't matter.
+    ///
+    /// Outside of Oniguruma mode, POSIX brackets always only match ASCII, so this has no
+    /// effect.
+    ///
+    /// Default is `false`.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use fancy_regex::RegexBuilder;
+    ///
+    /// // By default `[[:alpha:]]` matches non-ASCII letters in Oniguruma mode
+    /// let re = RegexBuilder::new("[[:alpha:]]").oniguruma_mode(true).build().unwrap();
+    /// assert!(re.is_match("é").unwrap());
+    ///
+    /// // With the option set it only matches ASCII letters
+    /// let re = RegexBuilder::new("[[:alpha:]]")
+    ///     .oniguruma_mode(true)
+    ///     .oniguruma_posix_is_ascii(true)
+    ///     .build()
+    ///     .unwrap();
+    /// assert!(re.is_match("a").unwrap());
+    /// assert!(!re.is_match("é").unwrap());
+    /// ```
+    pub fn oniguruma_posix_is_ascii(&mut self, yes: bool) -> &mut Self {
+        self.options.oniguruma_posix_is_ascii = yes;
+        self
+    }
+
     /// Set the input encoding mode for the regex.
     ///
     /// Controls how the regex engine handles input encoding. See [`BytesMode`]
@@ -1354,6 +1398,12 @@ impl RegexBuilder {
     /// See [`RegexOptionsBuilder::oniguruma_mode`]
     pub fn oniguruma_mode(&mut self, yes: bool) -> &mut Self {
         self.options.oniguruma_mode(yes);
+        self
+    }
+
+    /// See [`RegexOptionsBuilder::oniguruma_posix_is_ascii`]
+    pub fn oniguruma_posix_is_ascii(&mut self, yes: bool) -> &mut Self {
+        self.options.oniguruma_posix_is_ascii(yes);
         self
     }
 
@@ -3333,7 +3383,7 @@ pub mod internal {
     pub use crate::optimize::{optimize, OptimizeOptions};
     pub use crate::parse_flags::{
         FLAG_CASEI, FLAG_CRLF, FLAG_DOTNL, FLAG_IGNORE_NUMBERED_GROUPS_WHEN_NAMED_GROUPS_EXIST,
-        FLAG_IGNORE_SPACE, FLAG_MULTI, FLAG_ONIGURUMA_MODE, FLAG_UNICODE,
+        FLAG_IGNORE_SPACE, FLAG_MULTI, FLAG_ONIGURUMA_MODE, FLAG_POSIX_IS_ASCII, FLAG_UNICODE,
     };
     pub use crate::vm::{run_default, run_trace, Insn, Prog, Seek};
 }
