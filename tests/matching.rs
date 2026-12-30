@@ -289,6 +289,127 @@ fn is_match_input_respects_range_without_slicing() {
 }
 
 #[test]
+fn vm_delegated_suffix_respects_range_end() {
+    // ClassSeq trailing repeat after lookbehind: must cap at range.end.
+    let re = common::regex(r"(?<=hello )\w+");
+    assert_eq!(
+        re.find_input(RegexInput::new("hello world").range(6..9))
+            .unwrap()
+            .map(|m| (m.start(), m.end(), m.as_str())),
+        Some((6, 9, "wor"))
+    );
+
+    // Capturing ClassSeq after lookbehind.
+    let re = common::regex(r"(?<=hello )(\w+)");
+    let caps = re
+        .captures_input(RegexInput::new("hello world").range(6..9))
+        .unwrap()
+        .unwrap();
+    assert_eq!(caps.get(0).map(|m| m.as_str()), Some("wor"));
+    assert_eq!(caps.get(1).map(|m| m.as_str()), Some("wor"));
+
+    // Delegate (alternation + repeat) after lookbehind, with and without captures.
+    let re = common::regex(r"(?<=x)(?:a+|b+)");
+    assert_eq!(
+        re.find_input(RegexInput::new("xaaaa").range(1..3))
+            .unwrap()
+            .map(|m| (m.start(), m.end())),
+        Some((1, 3))
+    );
+    let re = common::regex(r"(?<=x)(a+|b+)");
+    let caps = re
+        .captures_input(RegexInput::new("xaaaa").range(1..3))
+        .unwrap()
+        .unwrap();
+    assert_eq!(caps.get(0).map(|m| m.as_str()), Some("aa"));
+    assert_eq!(caps.get(1).map(|m| m.as_str()), Some("aa"));
+
+    // Delegated suffix after backreference.
+    let re = common::regex(r"(?=(a))\1a+");
+    assert_eq!(
+        re.find_input(RegexInput::new("aaaa").range(0..2))
+            .unwrap()
+            .map(|m| (m.start(), m.end())),
+        Some((0, 2))
+    );
+
+    // Atomic group delegates its body; must cap at range.end while hoisted
+    // trailing lookahead still inspects past range.end.
+    let re = common::regex(r"(?>a+)");
+    assert_eq!(
+        re.find_input(RegexInput::new("aaaa").range(0..2))
+            .unwrap()
+            .map(|m| (m.start(), m.end())),
+        Some((0, 2))
+    );
+    let re = common::regex(r"(?<=x)(?>a+|b+)(?=a\w+)");
+    assert_eq!(
+        re.find_input(RegexInput::new("xaaaab").range(1..3))
+            .unwrap()
+            .map(|m| (m.start(), m.end())),
+        Some((1, 3))
+    );
+
+    // Word boundary inside ClassSeq/Delegate must still inspect the full haystack.
+    let re = common::regex(r"(?<=x)\w+\b");
+    assert!(re
+        .find_input(RegexInput::new("xabcd").range(1..3))
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        re.find_input(RegexInput::new("xab cd").range(1..3))
+            .unwrap()
+            .map(|m| (m.start(), m.end())),
+        Some((1, 3))
+    );
+
+    // Negative lookahead must still inspect past range.end.
+    let re = common::regex(r"(?=(foo))\1(?!bar\w+)");
+    assert!(re
+        .find_input(RegexInput::new("foobarbaz").range(0..3))
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        re.find_input(RegexInput::new("foobaz").range(0..3))
+            .unwrap()
+            .map(|m| (m.start(), m.end())),
+        Some((0, 3))
+    );
+
+    // Subroutine called in match 0 (bounded) and inside lookahead (unbounded).
+    let re = common::regex(r"(a+)(?=\g<1>)");
+    assert_eq!(
+        re.find_input(RegexInput::new("aaaa").range(0..2))
+            .unwrap()
+            .map(|m| (m.start(), m.end())),
+        Some((0, 2))
+    );
+
+    // Backtracking VM prefix before a bounded trailing Delegate must not panic
+    // when the prefix momentarily advances past range.end.
+    let re = common::regex(r"(?=(a))\1a+a");
+    assert_eq!(
+        re.find_input(RegexInput::new("aaaa").range(0..3))
+            .unwrap()
+            .map(|m| (m.start(), m.end())),
+        Some((0, 3))
+    );
+
+    // Multi-byte UTF-8 character crossing range.end in UnicodeBytes mode.
+    let re = RegexBuilder::new(r"(?<=x)\w+")
+        .bytes_mode(BytesMode::UnicodeBytes)
+        .build()
+        .unwrap();
+    // "xaé" = b"xa\xc3\xa9", range 1..3 cuts through the 2-byte 'é' -> matches "a" (1..2).
+    assert_eq!(
+        re.find_input(RegexInput::new("xaé".as_bytes()).range(1..3))
+            .unwrap()
+            .map(|m| (m.start(), m.end())),
+        Some((1, 2))
+    );
+}
+
+#[test]
 fn is_match_input_respects_anchored() {
     for (pattern, haystack, match_pos) in [
         (r"abc", "zabc", 1),

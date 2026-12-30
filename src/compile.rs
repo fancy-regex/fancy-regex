@@ -152,6 +152,7 @@ struct CallContext {
     group: usize,
     hard: bool,
     open_groups: Vec<usize>,
+    bounded_by_match_range: bool,
 }
 
 struct Compiler<'a> {
@@ -161,6 +162,10 @@ struct Compiler<'a> {
     /// fails. This is the case in an alternation, an optional repeat, a lookbehind and a
     /// subroutine, so the VM must not end the search there.
     can_match_at_later_start: bool,
+    /// Whether delegated fragments compiled here are part of match 0 and must
+    /// stop at `match_range.end`. False inside lookaround and after explicit
+    /// group 0 closes (hoisted trailing lookahead).
+    bounded_by_match_range: bool,
     /// Map from group number to its Info node for subroutine expansion
     group_info_map: Map<usize, &'a Info<'a>>,
     /// The context of each subroutine, by index. A context is registered before
@@ -246,6 +251,11 @@ impl<'a> Compiler<'a> {
             self.open_self_referencing_groups.pop();
         }
         self.b.add(Insn::Save(group * 2 + 1))?;
+        if group == 0 && self.current_call.is_none() {
+            // Explicit group 0 ends match 0 before any hoisted trailing lookahead;
+            // delegates after it must be allowed to inspect past `match_range.end`.
+            self.bounded_by_match_range = false;
+        }
         Ok(())
     }
 
@@ -350,9 +360,13 @@ impl<'a> Compiler<'a> {
             }
             Expr::LookAround(_, la) => {
                 let could_match_at_later_start = self.can_match_at_later_start;
+                let was_bounded = self.bounded_by_match_range;
                 self.can_match_at_later_start |= la == LookBehind || la == LookBehindNeg;
-                self.compile_lookaround(info, la)?;
+                self.bounded_by_match_range = false;
+                let res = self.compile_lookaround(info, la);
                 self.can_match_at_later_start = could_match_at_later_start;
+                self.bounded_by_match_range = was_bounded;
+                res?;
             }
             Expr::Backref { group, casei } => {
                 self.b.add(Insn::Backref {
@@ -439,7 +453,7 @@ impl<'a> Compiler<'a> {
                     // Compile the child expression as a delegate
                     let delegate = DelegateBuilder::new(&self.options)
                         .push(child_info)
-                        .build_delegate(&self.options, &mut self.delegate_memo)?;
+                        .build_delegate(&self.options, &mut self.delegate_memo, false)?;
 
                     // Add the Absent instruction
                     self.b.add(Insn::AbsentRepeater(delegate))?;
@@ -504,6 +518,7 @@ impl<'a> Compiler<'a> {
             group,
             hard,
             open_groups,
+            bounded_by_match_range: self.bounded_by_match_range,
         };
         let id = match self.calls.iter().position(|c| *c == context) {
             Some(id) => id,
@@ -534,10 +549,16 @@ impl<'a> Compiler<'a> {
         // Compiling a body can register more calls.
         let mut id = 0;
         while id < self.calls.len() {
-            let CallContext { group, hard, .. } = self.calls[id];
+            let CallContext {
+                group,
+                hard,
+                bounded_by_match_range,
+                ..
+            } = self.calls[id];
             self.b.subroutines[id].entry = self.b.pc();
             self.current_call = Some(id);
             self.open_self_referencing_groups = self.calls[id].open_groups.clone();
+            self.bounded_by_match_range = bounded_by_match_range;
             if group == 0 {
                 self.visit(self.root_info, hard)?;
             } else {
@@ -1310,8 +1331,11 @@ impl<'a> Compiler<'a> {
         // Skip emitting a delegate for an empty regex (e.g. a batch of
         // only DefineGroups), as it would just match the empty string.
         if !delegate_builder.is_empty() {
-            self.b
-                .add(delegate_builder.build(&self.options, &mut self.delegate_memo)?)?;
+            self.b.add(delegate_builder.build(
+                &self.options,
+                &mut self.delegate_memo,
+                self.bounded_by_match_range,
+            )?)?;
         }
         Ok(())
     }
@@ -1399,6 +1423,7 @@ impl<'a> Compiler<'a> {
                 inner: compiled,
                 pattern: pattern.to_string(),
                 capture_groups: None,
+                bounded: self.bounded_by_match_range,
             }))?;
         }
 
@@ -1654,6 +1679,7 @@ fn class_seq_matcher_from_hirs(
     options: &CompileOptions,
     pattern: String,
     capture_groups: Option<CaptureGroupRange>,
+    bounded: bool,
 ) -> Option<ClassSeqMatcher> {
     fn collect(hir: &Hir, options: &CompileOptions, out: &mut Vec<SeqElem>) -> Option<()> {
         use regex_syntax::hir::{HirKind, Look};
@@ -1814,6 +1840,7 @@ fn class_seq_matcher_from_hirs(
         elems.into_boxed_slice(),
         capture_groups,
         pattern,
+        bounded,
     ))
 }
 
@@ -1998,6 +2025,7 @@ pub fn compile(info: &Info<'_>, options: CompileOptions) -> Result<Prog> {
         b: VMBuilder::new(info.end_group(), options.max_prog_size),
         options,
         can_match_at_later_start: false,
+        bounded_by_match_range: true,
         group_info_map,
         calls: Vec::new(),
         current_call: None,
@@ -2129,6 +2157,7 @@ impl DelegateBuilder {
         &mut self,
         options: &CompileOptions,
         memo: &mut Map<(String, bool), RaRegex>,
+        bounded: bool,
     ) -> Result<Insn> {
         // A single character class is matched directly, skipping engine
         // construction entirely (see CharClassMatcher). A class has no capture
@@ -2160,17 +2189,19 @@ impl DelegateBuilder {
                 options,
                 strip_delegate_flags(&self.re).to_string(),
                 capture_groups,
+                bounded,
             ) {
                 return Ok(Insn::ClassSeq(matcher));
             }
         }
-        Ok(Insn::Delegate(self.build_delegate(options, memo)?))
+        Ok(Insn::Delegate(self.build_delegate(options, memo, bounded)?))
     }
 
     fn build_delegate(
         &mut self,
         options: &CompileOptions,
         memo: &mut Map<(String, bool), RaRegex>,
+        bounded: bool,
     ) -> Result<Delegate> {
         let capture_groups = self
             .capture_groups
@@ -2203,6 +2234,7 @@ impl DelegateBuilder {
             inner: compiled,
             pattern: self.re.clone(),
             capture_groups,
+            bounded,
         })
     }
 }
