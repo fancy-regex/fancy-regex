@@ -89,6 +89,25 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: cd playground && cargo test
 
+  bench:
+    if: ${{ github.event_name == 'pull_request' }}
+    name: bench
+    runs-on: ubuntu-latest
+    env:
+      BENCHES: compile_textmate|compile_oniguruma_posix_is_ascii
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      # Fails if a benchmark is more than 2x slower than on the base branch
+      - run: |
+          git checkout ${{ github.event.pull_request.base.sha }}
+          cargo bench --bench compile -- "$BENCHES" --save-baseline base
+          git checkout ${{ github.sha }}
+          cargo bench --bench compile -- "$BENCHES" --baseline-lenient base --noise-threshold 1 | tee bench.txt
+          ! grep -q regressed bench.txt
+
   fmt:
     name: rustfmt
     runs-on: ubuntu-latest
