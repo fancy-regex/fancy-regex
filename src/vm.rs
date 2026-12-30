@@ -298,6 +298,16 @@ impl CharClassMatcher {
             }
         }
     }
+
+    fn match_len_bounded<S: HaystackInput + ?Sized>(
+        &self,
+        s: &S,
+        ix: usize,
+        end_limit: usize,
+    ) -> Option<usize> {
+        let len = self.match_len(s, ix)?;
+        (ix + len <= end_limit).then_some(len)
+    }
 }
 
 /// A zero-width assertion inside a [`ClassSeqMatcher`], replicating the
@@ -392,6 +402,10 @@ pub struct ClassSeqMatcher {
     capture_groups: Option<CaptureGroupRange>,
     /// The delegate pattern this replaces, for debug output.
     pattern: String,
+    /// When true, matching is constrained to `match_range.end` (match 0 body);
+    /// when false (lookaround or hoisted trailing lookahead), matching may
+    /// inspect through `haystack.len()`.
+    bounded: bool,
 }
 
 impl fmt::Debug for ClassSeqMatcher {
@@ -405,11 +419,13 @@ impl ClassSeqMatcher {
         elems: Box<[SeqElem]>,
         capture_groups: Option<CaptureGroupRange>,
         pattern: String,
+        bounded: bool,
     ) -> Self {
         ClassSeqMatcher {
             elems,
             capture_groups,
             pattern,
+            bounded,
         }
     }
 
@@ -425,9 +441,18 @@ impl ClassSeqMatcher {
         &self,
         s: &S,
         ix: usize,
+        match_range_end: usize,
         slots: &mut SeqSlots,
     ) -> Option<usize> {
-        Self::run(&self.elems, s, ix, slots).map(|end| end - ix)
+        let end_limit = if self.bounded {
+            match_range_end
+        } else {
+            s.len()
+        };
+        if ix > end_limit {
+            return None;
+        }
+        Self::run(&self.elems, s, ix, end_limit, slots).map(|end| end - ix)
     }
 
     /// Returns `true` when the sequence certainly fails at `ix`: its first
@@ -455,6 +480,7 @@ impl ClassSeqMatcher {
         elems: &[SeqElem],
         s: &S,
         mut pos: usize,
+        end_limit: usize,
         slots: &mut SeqSlots,
     ) -> Option<usize> {
         let bytes = s.as_bytes();
@@ -478,31 +504,31 @@ impl ClassSeqMatcher {
                     let rest = &elems[i + 1..];
                     let snapshot = *slots;
                     if *greedy {
-                        if let Some(p) = Self::run(inner, s, pos, slots) {
-                            if let Some(end) = Self::run(rest, s, p, slots) {
+                        if let Some(p) = Self::run(inner, s, pos, end_limit, slots) {
+                            if let Some(end) = Self::run(rest, s, p, end_limit, slots) {
                                 return Some(end);
                             }
                         }
                         *slots = snapshot;
-                        return Self::run(rest, s, pos, slots);
+                        return Self::run(rest, s, pos, end_limit, slots);
                     } else {
-                        if let Some(end) = Self::run(rest, s, pos, slots) {
+                        if let Some(end) = Self::run(rest, s, pos, end_limit, slots) {
                             return Some(end);
                         }
                         *slots = snapshot;
-                        let p = Self::run(inner, s, pos, slots)?;
-                        return Self::run(rest, s, p, slots);
+                        let p = Self::run(inner, s, pos, end_limit, slots)?;
+                        return Self::run(rest, s, p, end_limit, slots);
                     }
                 }
                 SeqElem::Lit(lit) => {
                     let end = pos + lit.len();
-                    if end > bytes.len() || bytes[pos..end] != lit[..] {
+                    if end > end_limit || bytes[pos..end] != lit[..] {
                         return None;
                     }
                     pos = end;
                 }
                 SeqElem::Class(class) => {
-                    pos += class.match_len(s, pos)?;
+                    pos += class.match_len_bounded(s, pos, end_limit)?;
                 }
                 SeqElem::ClassRepeat {
                     class,
@@ -517,7 +543,7 @@ impl ClassSeqMatcher {
                         *min
                     };
                     while count < limit {
-                        match class.match_len(s, pos) {
+                        match class.match_len_bounded(s, pos, end_limit) {
                             Some(len) => {
                                 pos += len;
                                 count += 1;
@@ -619,6 +645,10 @@ pub struct Delegate {
     pub pattern: String,
     /// The range of capture groups. None if there are no capture groups.
     pub capture_groups: Option<CaptureGroupRange>,
+    /// When true, constrain the anchored delegate search to `match_range.end`;
+    /// when false (inside lookaround or after explicit group 0), allow matching
+    /// through `haystack.len()`.
+    pub(crate) bounded: bool,
 }
 
 impl core::fmt::Debug for Delegate {
@@ -628,6 +658,7 @@ impl core::fmt::Debug for Delegate {
             inner: _,
             pattern,
             capture_groups,
+            bounded: _,
         } = self;
 
         f.debug_struct("Delegate")
@@ -1718,7 +1749,7 @@ fn run_with<S: HaystackInput + ?Sized, T>(
                 },
                 Insn::ClassSeq(ref matcher) => {
                     let mut seq_slots: SeqSlots = [None; CLASS_SEQ_MAX_SLOTS];
-                    match matcher.match_len(haystack, ix, &mut seq_slots) {
+                    match matcher.match_len(haystack, ix, match_range.end, &mut seq_slots) {
                         Some(len) => {
                             // Store group spans exactly like a captures
                             // Delegate does (see store_capture_groups): local
@@ -2262,9 +2293,18 @@ fn run_with<S: HaystackInput + ?Sized, T>(
                     ref inner,
                     pattern: _,
                     capture_groups,
+                    bounded,
                 }) => {
+                    let end_limit = if bounded {
+                        match_range.end
+                    } else {
+                        haystack.len()
+                    };
+                    if ix > end_limit {
+                        break 'fail;
+                    }
                     let input = Input::new(haystack.as_bytes())
-                        .span(ix..haystack.len())
+                        .span(ix..end_limit)
                         .anchored(Anchored::Yes);
                     if let Some(range) = capture_groups {
                         // Has capture groups, need to extract them
