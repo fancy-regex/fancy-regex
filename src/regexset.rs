@@ -550,6 +550,10 @@ impl RegexSet {
                 }));
             }
 
+            if input.is_anchored() {
+                return Ok(None);
+            }
+
             search_start = haystack.advance_position(match_start);
         }
 
@@ -887,6 +891,38 @@ mod tests {
             .find_input(RegexInput::new("ab").from_pos(0).anchored(true))
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn find_input_anchored_does_not_advance_after_false_positive_candidate() {
+        // Candidate "a" matches at 0, but lookbehind `(?<=a)` rejects pos 0.
+        // Anchored search must not advance to pos 1 where `(?<=a)a` matches.
+        let set = RegexSet::new([r"(?<=a)a"]).unwrap();
+        assert!(set
+            .find_input(RegexInput::new("aa").from_pos(0).anchored(true))
+            .unwrap()
+            .is_none());
+        let mut matches = set
+            .find_input(RegexInput::new("aa").from_pos(1).anchored(true))
+            .unwrap()
+            .unwrap();
+        let m = matches.next().unwrap().unwrap();
+        assert_eq!((m.pattern(), m.start(), m.end()), (0, 1, 2));
+        assert!(matches.next().is_none());
+
+        // Same across multiple patterns: pos 0 candidate fails, must not advance to pos 1.
+        let multi = RegexSet::new([r"(?<=x)a", r"(?<=a)b"]).unwrap();
+        assert!(multi
+            .find_input(RegexInput::new("ab").from_pos(0).anchored(true))
+            .unwrap()
+            .is_none());
+        let mut matches = multi
+            .find_input(RegexInput::new("ab").from_pos(1).anchored(true))
+            .unwrap()
+            .unwrap();
+        let m = matches.next().unwrap().unwrap();
+        assert_eq!((m.pattern(), m.start(), m.end()), (1, 1, 2));
+        assert!(matches.next().is_none());
     }
 
     #[test]

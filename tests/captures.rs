@@ -57,6 +57,49 @@ fn subroutine_call_to_duplicate_group_name_is_rejected() {
 }
 
 #[test]
+fn backref_to_duplicate_group_name() {
+    // A backref by name matches the text captured by any group with that
+    // name (Oniguruma semantics), e.g. one group per alternative.
+    let regex = common::regex(r"(?:(?<n>a)|(?<n>b))\k<n>");
+    assert!(regex.is_match("aa").unwrap());
+    assert!(regex.is_match("bb").unwrap());
+    assert!(!regex.is_match("ab").unwrap());
+    assert!(!regex.is_match("ba").unwrap());
+
+    // When several groups with the name participated, each repetition of
+    // the backref may match any of them.
+    let regex = common::regex(r"(?<n>a)(?<n>b)(\k<n>)+");
+    let m = regex.find("abbaab").unwrap().unwrap();
+    assert_eq!((m.start(), m.end()), (0, 6));
+
+    // A backref between two definitions only sees the earlier group.
+    let regex = common::regex(r"(?<n>a)\k<n>(?<n>b)");
+    assert!(regex.is_match("aab").unwrap());
+    assert!(!regex.is_match("abb").unwrap());
+
+    // Quantified and case-insensitive backrefs behave the same way.
+    let regex = common::regex(r"(?:(?<n>a)|(?<n>b))\k<n>+");
+    assert!(regex.is_match("aaa").unwrap());
+    assert!(regex.is_match("bbb").unwrap());
+    let regex = common::regex(r"(?i)(?:(?<n>a)|(?<n>b))\k<n>");
+    assert!(regex.is_match("aA").unwrap());
+    assert!(regex.is_match("bB").unwrap());
+}
+
+#[test]
+fn conditional_on_duplicate_group_name() {
+    // The condition holds if any group with the name participated.
+    let regex = common::regex(r"(?:(?<n>a)|(?<n>b))(?(<n>)c|d)");
+    assert!(regex.is_match("ac").unwrap());
+    assert!(regex.is_match("bc").unwrap());
+    assert!(!regex.is_match("ad").unwrap());
+
+    let regex = common::regex(r"(?<n>a)?(?(<n>)b|c)");
+    assert!(regex.is_match("ab").unwrap());
+    assert!(regex.is_match("c").unwrap());
+}
+
+#[test]
 fn capture_names_with_zero_repetition() {
     // A named capture group inside a {0} quantifier is never matched, but
     // it still counts as a capture group for numbering purposes. The
