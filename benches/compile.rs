@@ -34,7 +34,7 @@ extern crate criterion;
 
 use criterion::{black_box, Criterion};
 
-use fancy_regex::{Regex, RegexOptionsBuilder, RegexSet};
+use fancy_regex::{Regex, RegexBuilder, RegexOptionsBuilder, RegexSet};
 use regex::Regex as StdRegex;
 
 // ---------------------------------------------------------------------------
@@ -58,6 +58,21 @@ const SEEK_RECURSION: &str = r"(?<tuple>\((?:[^()]|\g<tuple>)+\))\s*(?!=[=>])(?=
 /// A wide alternation from a TextMate grammar (see `bench.rs`). With
 /// `variable-lookbehinds` it compiles to one reverse-DFA delegate.
 const LOOKBEHIND_ALT_WIDE: &str = r"(?<!\+\+|--)(?<=[(*,:=>?\[{]|&&|\|\||\?|\*/|^await|[^$._[:alnum:]]await|^return|[^$._[:alnum:]]return|^default|[^$._[:alnum:]]default|^yield|[^$._[:alnum:]]yield|^)\s*<[a-z]+";
+
+/// Patterns from TextMate grammars, compiled in Oniguruma mode.
+const TEXTMATE_PATTERNS: &str = include_str!("textmate_patterns.txt");
+
+fn textmate_patterns() -> Vec<(String, &'static str)> {
+    let mut patterns = Vec::new();
+    let mut lines = TEXTMATE_PATTERNS
+        .lines()
+        .filter(|line| !line.starts_with("//"));
+    while let Some(name) = lines.next() {
+        let name = name.strip_prefix("# ").unwrap().replace(' ', "/");
+        patterns.push((name, lines.next().unwrap()));
+    }
+    patterns
+}
 
 /// Build a pattern with many fancy-separated easy runs that each compile to a
 /// ClassSeq instruction.
@@ -176,6 +191,50 @@ fn compile_regex_with_seek_recursion(c: &mut Criterion) {
     group.finish();
 }
 
+fn compile_textmate(c: &mut Criterion) {
+    fn build(pattern: &str) -> Regex {
+        RegexBuilder::new(black_box(pattern))
+            .oniguruma_mode(true)
+            .build()
+            .unwrap()
+    }
+
+    let patterns = textmate_patterns();
+    let mut group = c.benchmark_group("compile_textmate");
+    for (name, pattern) in &patterns {
+        group.bench_function(name, |b| b.iter(|| build(pattern)));
+    }
+    group.bench_function("all", |b| {
+        b.iter(|| {
+            for (_, pattern) in &patterns {
+                build(pattern);
+            }
+        })
+    });
+    group.finish();
+}
+
+fn compile_oniguruma_posix_is_ascii(c: &mut Criterion) {
+    let (_, pattern) = textmate_patterns()
+        .into_iter()
+        .find(|(name, _)| name == "typescript/repository.identifiers.patterns.5.match")
+        .unwrap();
+
+    let mut group = c.benchmark_group("compile_oniguruma_posix_is_ascii");
+    for yes in [false, true] {
+        group.bench_function(yes.to_string(), |b| {
+            b.iter(|| {
+                RegexBuilder::new(black_box(pattern))
+                    .oniguruma_mode(true)
+                    .oniguruma_posix_is_ascii(yes)
+                    .build()
+                    .unwrap()
+            })
+        });
+    }
+    group.finish();
+}
+
 criterion_group!(
     name = compile_benches;
     config = Criterion::default();
@@ -186,5 +245,7 @@ criterion_group!(
         compile_lookbehind_alternation,
         compile_regexset,
         compile_regex_with_seek_recursion,
+        compile_textmate,
+        compile_oniguruma_posix_is_ascii,
 );
 criterion_main!(compile_benches);
