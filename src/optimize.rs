@@ -43,6 +43,12 @@ pub struct OptimizeOptions {
     pub find_not_empty: bool,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct OptimizeOutcome {
+    pub explicit_capture_group_0: bool,
+    pub hoisted_trailing_lookahead: bool,
+}
+
 /// Rewrite the expression tree to help the VM compile an efficient program.
 ///
 /// `find_not_empty` controls which rewrites are applied:
@@ -63,25 +69,41 @@ pub struct OptimizeOptions {
 ///
 /// Returns a boolean to say whether the new tree explicitly contains capture group 0.
 pub fn optimize(tree: &mut ExprTree, options: OptimizeOptions) -> bool {
-    let find_not_empty = options.find_not_empty;
+    optimize_with_outcome(tree, !options.find_not_empty).explicit_capture_group_0
+}
+
+pub(crate) fn optimize_with_outcome(
+    tree: &mut ExprTree,
+    allow_capture_group_fixup: bool,
+) -> OptimizeOutcome {
     // self recursion prevents us from moving the trailing lookahead out of group 0
-    let requires_capture_group_fixup = if !tree.self_recursive && !find_not_empty {
+    let outcome = if !tree.self_recursive && allow_capture_group_fixup {
         // KeepOut (\K) optimization is tried first; it also handles a trailing positive
         // lookahead when both are present, so we skip the standalone lookahead pass in
         // that case to avoid creating a second explicit capture group 0.
-        if optimize_keepout(tree) {
-            true
+        let keepout = optimize_keepout(tree);
+        if keepout.explicit_capture_group_0 {
+            keepout
+        } else if optimize_trailing_lookahead(tree) {
+            OptimizeOutcome {
+                explicit_capture_group_0: true,
+                hoisted_trailing_lookahead: true,
+            }
         } else {
-            optimize_trailing_lookahead(tree)
+            OptimizeOutcome::default()
         }
     } else {
-        false
+        OptimizeOutcome::default()
     };
 
     // These rewrites preserve match and capture semantics, so they're safe to
     // apply even when the pattern must stay on the VM (e.g. `find_not_empty`).
     // An explicit capture group 0 added above is numbered before the pattern's own groups.
-    let mut next_group = if requires_capture_group_fixup { 0 } else { 1 };
+    let mut next_group = if outcome.explicit_capture_group_0 {
+        0
+    } else {
+        1
+    };
     // A conditional like `(?(1)a|b)` observes group 1 just like a backreference does.
     let mut referenced_groups = tree.backrefs.clone();
     referenced_groups.union_with(&tree.condition_groups);
@@ -89,7 +111,7 @@ pub fn optimize(tree: &mut ExprTree, options: OptimizeOptions) -> bool {
     optimize_merge_adjacent_atoms(&mut tree.expr);
     optimize_ambiguous_concat_repeats(&mut tree.expr);
 
-    requires_capture_group_fixup
+    outcome
 }
 
 /// Simplify nested repeat quantifiers (e.g. `(?:x+)+` → `x+`) to help
@@ -817,7 +839,7 @@ fn quantifier_kind(lo: usize, hi: usize) -> Option<QuantifierKind> {
     }
 }
 
-fn optimize_keepout(tree: &mut ExprTree) -> bool {
+fn optimize_keepout(tree: &mut ExprTree) -> OptimizeOutcome {
     // Rewrites a root-level `\K` (KeepOut) in a Concat into an explicit capture group 0.
     //
     // `\K` resets the reported match start to the current position, so whatever follows it
@@ -836,12 +858,12 @@ fn optimize_keepout(tree: &mut ExprTree) -> bool {
     // breaks the `explicit_capture_group_0` mechanism that reads the match span from group 1.
 
     let Expr::Concat(ref mut children) = tree.expr else {
-        return false;
+        return OptimizeOutcome::default();
     };
 
     // Find the first KeepOut at the root concat level.
     let Some(keepout_pos) = children.iter().position(|e| matches!(e, Expr::KeepOut)) else {
-        return false;
+        return OptimizeOutcome::default();
     };
 
     // Safety check: any capture group in the prefix would be numbered before our new
@@ -850,7 +872,7 @@ fn optimize_keepout(tree: &mut ExprTree) -> bool {
         .iter()
         .any(|child| child.has_descendant_or_self(|e| matches!(e, Expr::Group(_))));
     if prefix_has_capture_groups {
-        return false;
+        return OptimizeOutcome::default();
     }
 
     // Drain KeepOut and everything after it.
@@ -879,6 +901,8 @@ fn optimize_keepout(tree: &mut ExprTree) -> bool {
     };
     let group0 = Expr::Group(Arc::new(group_content));
 
+    let hoisted_trailing_lookahead = lookahead_inner.is_some();
+
     // Append: Group(suffix) and then the lookahead's inner expression (if any).
     children.push(group0);
     if let Some(la_inner) = lookahead_inner {
@@ -886,7 +910,10 @@ fn optimize_keepout(tree: &mut ExprTree) -> bool {
     }
 
     tree.total_groups += 1;
-    true
+    OptimizeOutcome {
+        explicit_capture_group_0: true,
+        hoisted_trailing_lookahead,
+    }
 }
 
 fn optimize_trailing_lookahead(tree: &mut ExprTree) -> bool {

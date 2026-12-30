@@ -2369,10 +2369,16 @@ fn run_with<S: HaystackInput + ?Sized, T>(
                         // TODO: ideally we would be able to use .earliest(true) as an extra optimization
                         //       as we only care about the start of the match, but unfortunately this doesn't
                         //       always return the correct start position, perhaps a bug in regex-automata
-                        let seek_input = Input::new(haystack.as_bytes()).span(ix..match_range.end);
+                        // Search to the end of the haystack so seek patterns with a hoisted
+                        // trailing lookahead can inspect past `match_range.end`, then stop if
+                        // the earliest candidate already starts past `match_range.end`.
+                        let seek_input = Input::new(haystack.as_bytes()).span(ix..haystack.len());
                         match inner.search(&seek_input) {
                             None => return Ok(None),
                             Some(m) => {
+                                if m.start() > match_range.end {
+                                    return Ok(None);
+                                }
                                 // Compute the next position to retry the seek from on backtrack:
                                 // one codepoint past the start of this match (or past the end for
                                 // zero-width matches) so we make progress.
