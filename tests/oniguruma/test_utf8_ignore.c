@@ -3,7 +3,6 @@
 // x2 tests check if a pattern matches against an input at the specified start/end positions.
 // x3 tests have an additional argument which is the group number to check.
 
-
   // No match found
   x2("(?i:ss)", "\xc3\x9f", 0, 2);
 
@@ -40,12 +39,7 @@
   // No match found
   x3("((?m:a.c))", "a\nc", 0, 3, 1);
 
-  // No match found
-  x2("(?:(?<x>)|(?<x>efg))\\k<x>", "", 0, 0);
 
-  // No match found
-  x2("(?:(?<n1>.)|(?<n1>..)|(?<n1>...)|(?<n1>....)|(?<n1>.....)|(?<n1>......)|(?<n1>.......)|(?<n1>........)|(?<n1>.........)|(?<n1>..........)|(?<n1>...........)|(?<n1>............)|(?<n1>.............)|(?<n1>..............))\\k<n1>$", "a-pyumpyum", 2, 10);
-  
   // No match found
   x2("(?:()|())*\\1\\2", "", 0, 0);
 
@@ -67,13 +61,7 @@
   x2("(a)(?(1+0)b|c)d", "abd", 0, 3);
 
   // No match found
-  x2("(?:(?'name'a)|(?'name'b))(?('name')c|d)e", "ace", 0, 3);
-
-  // No match found
   x2("(?:()|()|())*\\3\\1", "abc", 0, 0);
-
-  // Match found at start 0 and end 3 (expected 0 and 6)
-  x2("(?<x>a)(?<x>b)(\\k<x>)+", "abbaab", 0, 6);
 
   // Compile failed: ParseError(1, InvalidEscape("\\o"))
   x2("[\\o{101}]", "A", 0, 1);

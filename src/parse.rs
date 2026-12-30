@@ -1679,11 +1679,12 @@ struct Resolver {
     backrefs: BitSet,
     /// Capture groups observed by `(?(N)... )` conditionals.
     condition_groups: BitSet,
-    /// Maps each named group's name to the byte offset of its opening `(` in the pattern.
+    /// Maps each named group's name to the byte offsets of the opening `(` of every
+    /// group with that name, in definition order (parallel to `named_groups`).
     /// Used to enforce that named backrefs (`\k<name>`) cannot refer to groups that appear
     /// later in the pattern (forward references by name are not supported for backrefs,
     /// only for subroutine calls).
-    named_group_positions: Map<String, usize>,
+    named_group_positions: Map<String, Vec<usize>>,
     ignore_numbered_groups: bool,
     next_group_index: usize,
     /// Total number of capture groups in the pattern, set after the first resolution pass.
@@ -1722,7 +1723,7 @@ impl Resolver {
                         .entry(name.clone())
                         .or_default()
                         .push(self.next_group_index);
-                    self.named_group_positions.insert(name, ix);
+                    self.named_group_positions.entry(name).or_default().push(ix);
                     Some(self.next_group_index)
                 } else if !self.ignore_numbered_groups {
                     Some(self.next_group_index)
@@ -1784,17 +1785,34 @@ impl Resolver {
                     .and_then(|groups| groups.last().copied());
                 // For backrefs, reject forward references: the group's opening `(` must appear
                 // before the backref in the pattern.
-                if let (Some(backref_ix), Some(group_ix)) = (
-                    backref_ix,
-                    self.named_group_positions.get(name.as_str()).copied(),
-                ) {
-                    if group_ix >= backref_ix {
+                if let (Some(backref_ix), Some(positions)) =
+                    (backref_ix, self.named_group_positions.get(name.as_str()))
+                {
+                    if positions.iter().all(|&group_ix| group_ix >= backref_ix) {
                         return None;
                     }
                 }
                 group
             }
         }
+    }
+
+    /// The groups named `name` whose opening `(` appears before `ix`, in
+    /// definition order. A named backref may only refer to these groups;
+    /// groups defined after the backref are not visible to it.
+    fn named_groups_before(&self, name: &str, ix: usize) -> Vec<usize> {
+        let (Some(groups), Some(positions)) = (
+            self.named_groups.get(name),
+            self.named_group_positions.get(name),
+        ) else {
+            return Vec::new();
+        };
+        groups
+            .iter()
+            .zip(positions)
+            .filter(|(_, &pos)| pos < ix)
+            .map(|(&group, _)| group)
+            .collect()
     }
 
     /// Resolve an escape like `\12` into either a backreference, if that many capture groups
@@ -1861,12 +1879,38 @@ impl Resolver {
                     casei,
                     relative_recursion_level,
                 } => {
-                    // TODO: if multiple groups with the same name, ideally we would
-                    // return an Expr::Alt with all the backrefs to be compatible with Oniguruma.
-                    // but it is unclear how the priorities should work, it may need to be a separate VM instruction
-                    // so for now, we could emit a FeatureNotSupported CompileError
-                    // but as this is a parser, we could emit a new AstNode representing a multigroup backref.
-                    // Then when the analyzer sees it, it could return the error
+                    // Several groups may share one name (e.g. in different
+                    // alternatives). As in Oniguruma, a backref by name then
+                    // matches the text captured by any of those groups, so
+                    // expand it to an alternation of backrefs in definition
+                    // order; groups that did not participate simply fail
+                    // their alternative. Only groups defined before the
+                    // backref are visible to it. Backrefs at a relative
+                    // recursion level keep resolving to a single group.
+                    if relative_recursion_level.is_none() {
+                        if let CaptureGroupTarget::ByName(name) = target {
+                            let groups = self.named_groups_before(name, *ix);
+                            let last_overall = self
+                                .named_groups
+                                .get(name.as_str())
+                                .and_then(|g| g.last().copied());
+                            if !groups.is_empty()
+                                && (groups.len() > 1 || groups.last().copied() != last_overall)
+                            {
+                                for &group in &groups {
+                                    self.backrefs.insert(group);
+                                }
+                                let casei = *casei;
+                                *expr = Expr::Alt(
+                                    groups
+                                        .iter()
+                                        .map(|&group| Expr::Backref { group, casei })
+                                        .collect(),
+                                );
+                                return Ok(());
+                            }
+                        }
+                    }
                     if let Some(resolved_group) = self.resolve_target(target, Some(*ix)) {
                         if resolved_group > self.total_groups {
                             // Don't insert into the BitSet: an out-of-range number could allocate
@@ -1934,7 +1978,31 @@ impl Resolver {
                     target,
                     relative_recursion_level,
                 } => {
-                    if let Some(resolved_group) = self.resolve_target(target, None) {
+                    // With several groups sharing one name, the condition
+                    // holds if any of them participated in the match.
+                    let duplicate_groups = match target {
+                        CaptureGroupTarget::ByName(name) if relative_recursion_level.is_none() => {
+                            self.named_groups
+                                .get(name.as_str())
+                                .filter(|groups| groups.len() > 1)
+                                .cloned()
+                        }
+                        _ => None,
+                    };
+                    if let Some(groups) = duplicate_groups {
+                        for &group in &groups {
+                            self.condition_groups.insert(group);
+                        }
+                        *expr = Expr::Alt(
+                            groups
+                                .into_iter()
+                                .map(|group| Expr::BackrefExistsCondition {
+                                    group,
+                                    relative_recursion_level: None,
+                                })
+                                .collect(),
+                        );
+                    } else if let Some(resolved_group) = self.resolve_target(target, None) {
                         if resolved_group > self.total_groups {
                             self.out_of_range_backref.get_or_insert(resolved_group);
                         } else {
@@ -2865,21 +2933,28 @@ mod tests {
         assert_eq!(tree.named_groups.get("b"), Some(&vec![2]));
         assert_eq!(tree.total_groups, 3);
 
-        // A backref by name still resolves to the last group with that name.
+        // A backref by name expands to an alternation over every group
+        // with that name, in definition order (Oniguruma semantics).
         let tree = Expr::parse_tree("(?<a>x)(?<a>y)\\k<a>").unwrap();
         assert_eq!(
             tree.expr,
             Expr::Concat(vec![
                 make_group(make_literal("x")),
                 make_group(make_literal("y")),
-                Expr::Backref {
-                    group: 2,
-                    casei: false
-                },
+                Expr::Alt(vec![
+                    Expr::Backref {
+                        group: 1,
+                        casei: false
+                    },
+                    Expr::Backref {
+                        group: 2,
+                        casei: false
+                    },
+                ]),
             ])
         );
+        assert!(tree.backrefs.contains(1));
         assert!(tree.backrefs.contains(2));
-        assert!(!tree.backrefs.contains(1));
 
         // A subroutine call by name is NOT resolved when several groups share
         // that name: it has no defined single target, so it is left as an
