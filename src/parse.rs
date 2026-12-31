@@ -1523,7 +1523,8 @@ impl<'a> Parser<'a> {
         // `(?(1)(?:a|b))` and `(?(1)a|b)` give the same `Expr::Alt`.
         let (end, if_true) = self.parse_branch(next, depth)?;
         let end = self.optional_whitespace(end)?;
-        let (end, if_false) = if self.re[end..].starts_with('|') {
+        let has_false_branch = self.re[end..].starts_with('|');
+        let (end, if_false) = if has_false_branch {
             self.parse_re(end + 1, depth)?
         } else {
             (end, Expr::Empty)
@@ -1552,7 +1553,9 @@ impl<'a> Parser<'a> {
         let after = self.check_for_close_paren(end)?;
         Ok((
             after,
-            if if_true == Expr::Empty && if_false == Expr::Empty {
+            // With a `|`, as in `(?(1)|)`, this is a conditional with two empty branches,
+            // which matches whether or not the condition holds.
+            if if_true == Expr::Empty && !has_false_branch {
                 inner_condition
             } else {
                 Expr::Conditional {
