@@ -531,6 +531,14 @@ fn conditional_with_backref_validity() {
 }
 
 #[test]
+fn conditional_with_two_empty_branches() {
+    // Unlike `(?(1))`, these match even though the group is unset
+    assert_match(r"(a)?(?(1)|)b", "b");
+    assert_match(r"(?<group1>a)?(?('group1')|)b", "b");
+    assert_match(r"((?(1)|))b", "b");
+}
+
+#[test]
 fn conditional_with_consuming_condition() {
     assert_match(r"^(?(ab)c|d)$", "abc");
     assert_no_match(r"^(?(ab)c|d)$", "abd");
