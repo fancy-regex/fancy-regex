@@ -48,9 +48,6 @@
 
   // No match found
   x2("(?:()|()|()|(x)|()|())*\\2b\\5", "b", 0, 1);
-  // Compile failed: ParseError(0, InvalidEscape("\\o"))
-  x2("\\o{101}", "A", 0, 1);
-
   // Compile failed: CompileError(FeatureNotYetSupported("Backref at recursion level"))
   x2("\\A(a|b\\g<1>c)\\k<1+3>\\z", "bbacca", 0, 6);
 
@@ -62,9 +59,6 @@
 
   // No match found
   x2("(?:()|()|())*\\3\\1", "abc", 0, 0);
-
-  // Compile failed: ParseError(1, InvalidEscape("\\o"))
-  x2("[\\o{101}]", "A", 0, 1);
 
   // Compile failed: CompileError(FeatureNotYetSupported("Nested absent operators"))
   x2("a(?~(?~)).", "abcdefghijklmnopqrstuvwxyz", 0, 26);

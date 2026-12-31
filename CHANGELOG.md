@@ -8,6 +8,7 @@ with the exception that 0.x versions can break between minor versions.
 
 ## [Unreleased]
 ### Added
+- Octal code point escapes in Oniguruma mode: `\o{101}` is `A` and `\o{777}` is `\u{1ff}`, including inside a character class. Without Oniguruma mode nothing changes.
 ### Changed
 ### Fixed
 - When a match goes through more than one `\K`, the last one now always sets the start of the match. `(?:a\K)?b\K(?!c)` on `ab` reported `b` instead of an empty match after it, because of an optimization which didn't expect a `\K` before the one it replaces.
