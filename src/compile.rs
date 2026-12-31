@@ -233,6 +233,15 @@ impl<'a> Compiler<'a> {
     }
 
     fn compile_group(&mut self, group: usize, body: &Info<'_>, hard: bool) -> Result<()> {
+        if group != 0 && self.can_reenter_group(body.expr, group, &mut Vec::new()) {
+            // The group can run again while it is still open, so each invocation keeps
+            // its own start and only sets the capture when it ends. Until then, a
+            // backref inside the group reads the last capture that was completed.
+            let start = self.new_local();
+            self.b.add(Insn::Save(start))?;
+            self.visit(body, hard)?;
+            return self.b.add(Insn::SaveCaptureGroup { group, start });
+        }
         let self_referencing = self.refers_to_group(body.expr, group, &mut Vec::new());
         if self_referencing {
             let previous = *self.previous_capture_slots.entry(group).or_insert_with(|| {
@@ -283,6 +292,28 @@ impl<'a> Compiler<'a> {
         }
         expr.children_iter()
             .any(|child| self.refers_to_group(child, group, called))
+    }
+
+    /// Whether `expr`, which is inside `group`, calls a subroutine that runs `group`
+    /// again, also through the groups it calls.
+    fn can_reenter_group(&self, expr: &Expr, group: usize, called: &mut Vec<usize>) -> bool {
+        if let Expr::SubroutineCall(target) = *expr {
+            if target == 0 {
+                return true;
+            }
+            if !called.contains(&target) {
+                called.push(target);
+                if let Some(info) = self.group_info_map.get(&target) {
+                    if (info.start_group()..info.end_group()).contains(&group)
+                        || self.can_reenter_group(info.expr, group, called)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        expr.children_iter()
+            .any(|child| self.can_reenter_group(child, group, called))
     }
 
     /// The first of the slots a backref to `group` reads. Inside the group itself,
@@ -3234,7 +3265,13 @@ mod tests {
         assert_matches!(prog[0], Save(0));
 
         fn assert_capture_group_instructions(prog: &Vec<Insn>, start_pc: usize) -> usize {
-            assert_matches!(prog[start_pc], SaveCaptureGroupStart(1));
+            // The group can run again while it is open, so its start is kept in a slot
+            // of its own until it ends
+            let start_slot = match prog[start_pc] {
+                Save(slot) => slot,
+                ref insn => panic!("expected Save, got {:?}", insn),
+            };
+            assert!(start_slot >= 4, "{start_slot} is the slot of a capture");
             assert_matches!(prog[start_pc + 1], Split(val1, val2) if val1 == start_pc + 2 && val2 == start_pc + 4);
             assert_matches!(prog[start_pc + 2], Lit(ref l) if l == "a");
             assert_matches!(prog[start_pc + 3], Jmp(val) if val == start_pc + 17);
@@ -3251,7 +3288,7 @@ mod tests {
             assert_matches!(prog[start_pc + 14], Lit(ref l) if l == "<");
             assert_matches!(prog[start_pc + 15], Call(0));
             assert_matches!(prog[start_pc + 16], Lit(ref l) if l == ">");
-            assert_matches!(prog[start_pc + 17], Save(3));
+            assert_matches!(prog[start_pc + 17], SaveCaptureGroup { group: 1, start } if start == start_slot);
             start_pc + 18
         }
 

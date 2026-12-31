@@ -1035,6 +1035,39 @@ fn variable_lookbehind_captures_end_at_the_lookbehind_end() {
 }
 
 #[test]
+fn recursive_group_captures_its_outermost_run() {
+    for (pattern, text, expected) in [
+        (r"(\((?:[^()]|\g<1>)*\))", "x(a(b)c(d)e)", (1, 12)),
+        (r"(?<p>\((?:x|\g<p>)*\))", "((x)(x))", (0, 8)),
+        (r"(a\g<1>?\g<1>?b)", "aababb", (0, 6)),
+        // Through another group, and through the whole pattern
+        (r"(a\g<2>*)(b\g<1>?c){0}", "abacbc", (0, 6)),
+        (r"(\((?:x|\g<0>)*\))", "((x)(x))", (0, 8)),
+        // The backref reads the group after it has ended
+        (r"(\((?:x|\g<1>)*\))\1", "(()())(()())", (0, 6)),
+    ] {
+        let regex = common::regex(pattern);
+        let caps = assert_captures(regex.captures(text));
+        let group = caps.get(1).unwrap();
+        assert_eq!((group.start(), group.end()), expected, "{pattern}");
+    }
+}
+
+#[test]
+fn recursive_group_reads_its_last_completed_capture() {
+    // The condition is checked while the outer run of group 1 is still open, after
+    // the inner one captured `a`
+    let regex = common::regex(r"(a|b\g<1>(?(1)c|d))");
+    let caps = assert_captures(regex.captures("bac"));
+    assert_match(caps.get(1), "bac", 0, 3);
+
+    // This used to panic, because the inner run left the group with a start after its end
+    let regex = common::regex(r"(\w(?=\1*\g<1>*))");
+    let caps = assert_captures(regex.captures("bcaa"));
+    assert_match(caps.get(1), "b", 0, 1);
+}
+
+#[test]
 fn captures_easy() {
     let caps = common::assert_captures(r"(\d+)-(\d+)", "abc 123-456 def").unwrap();
     assert_eq!(caps.len(), 3);
