@@ -502,6 +502,15 @@ impl<'a> Analyzer<'a> {
                 children.push(child_info_false);
             }
             Expr::SubroutineCall(target_group) => {
+                if target_group != 0 && !self.group_exprs.contains_key(&target_group) {
+                    return Err(Error::CompileError(Box::new(
+                        CompileError::SubroutineCallTargetNotFound(
+                            format!("group number {}", target_group),
+                            0,
+                        ),
+                    )));
+                }
+
                 // Track this subroutine call
                 // Only skip tracking if we're in unreachable code at the root level
                 // Calls inside groups should always be tracked, even if the group is inside {0} at root,
@@ -1343,6 +1352,19 @@ mod tests {
             analyze(&tree, AnalyzeContext::default()),
             |e| matches!(e, CompileError::SubroutineCallTargetNotFound(s, _) if s.contains("99")),
         );
+    }
+
+    #[test]
+    fn subroutine_call_undefined_by_large_number() {
+        use crate::parse_flags::FLAG_ONIGURUMA_MODE;
+
+        for flags in [0, FLAG_ONIGURUMA_MODE] {
+            let tree = Expr::parse_tree_with_flags(r"\g1999999999", flags).unwrap();
+            assert_compile_error(
+                analyze(&tree, AnalyzeContext::default()),
+                |e| matches!(e, CompileError::SubroutineCallTargetNotFound(s, _) if s.contains("1999999999")),
+            );
+        }
     }
 
     #[test]
