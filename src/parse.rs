@@ -881,6 +881,8 @@ impl<'a> Parser<'a> {
             } else {
                 self.parse_delimited_subroutine_call(end, "<", ">", true)?
             }
+        } else if b == b'o' && self.flag(FLAG_ONIGURUMA_MODE) && bytes.get(end) == Some(&b'{') {
+            return self.parse_octal_brace_escape(ix, end);
         } else if b == b'c' && self.flag(FLAG_ONIGURUMA_MODE) {
             self.parse_control_char(ix, end)?
         } else if b == b'C' && bytes.get(end) == Some(&b'-') && self.flag(FLAG_ONIGURUMA_MODE) {
@@ -918,6 +920,33 @@ impl<'a> Parser<'a> {
                 }),
             )
         })
+    }
+
+    // ix points to \ character, end points to the `{` of a `\o{...}` escape.
+    // Oniguruma reads the digits inside the braces as an octal code point,
+    // with no limit on the number of digits like the three-digit form has.
+    fn parse_octal_brace_escape(&self, ix: usize, end: usize) -> Result<(usize, Expr)> {
+        let bytes = self.re.as_bytes();
+        let mut pos = end + 1;
+        let mut value = 0u32;
+        let mut digits = 0usize;
+        while matches!(bytes.get(pos), Some(b'0'..=b'7')) {
+            value = value
+                .checked_mul(8)
+                .and_then(|value| value.checked_add(u32::from(bytes[pos] - b'0')))
+                .ok_or(Error::ParseError(ix, ParseError::InvalidCodepointValue))?;
+            pos += 1;
+            digits += 1;
+        }
+        if digits == 0 || bytes.get(pos) != Some(&b'}') {
+            return Err(Error::ParseError(
+                ix,
+                ParseError::InvalidEscape("\\o".to_string()),
+            ));
+        }
+        // A value which fits in a byte is a byte escape, like `\377`;
+        // anything larger is a code point, like `\x{1ff}`.
+        self.hex_to_literal(ix, pos + 1, &format!("{value:x}"), value <= 0xFF)
     }
 
     // ix points to \ character, end points after `\c` or `\C-`
@@ -2781,6 +2810,26 @@ mod tests {
         assert_eq!(
             p("\\99999999999999999999999"),
             Expr::Concat(vec![make_literal("9"); 23])
+        );
+    }
+
+    #[test]
+    fn octal_brace_escape_oniguruma_mode() {
+        let p = |s: &str| parse_oniguruma(s).unwrap();
+        assert_eq!(p("\\o{101}"), make_literal("A"));
+        assert_eq!(p("\\o{0}"), make_literal("\x00"));
+        assert_eq!(p("\\o{377}"), make_literal("\u{ff}"));
+        assert_eq!(p("\\o{777}"), make_literal("\u{1ff}"));
+        assert_eq!(p("\\o{4177777}"), make_literal("\u{10ffff}"));
+        assert_eq!(p("[\\o{101}]"), p("[A]"));
+        assert_eq!(p("(?i)\\o{101}"), make_literal_case_insensitive("A", true));
+        for re in ["\\o{}", "\\o{8}", "\\o{101", "\\o{4200000}", "\\o{154000}"] {
+            assert!(parse_oniguruma(re).is_err(), "pattern: {re:?}");
+        }
+        // only in Oniguruma mode
+        assert_error(
+            "\\o{101}",
+            "Parsing error at position 0: Invalid escape: \\o",
         );
     }
 
