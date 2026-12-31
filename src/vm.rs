@@ -811,6 +811,14 @@ pub enum Insn {
         /// The first of the two slots for the previous capture
         previous: usize,
     },
+    /// Set a capture group to the text from the index in the slot `start` to the
+    /// current string index. Used for groups that can run again while they are open.
+    SaveCaptureGroup {
+        /// The capture group
+        group: usize,
+        /// The slot for the string index where this run of the group started
+        start: usize,
+    },
     /// Set the string index to the value that was saved in the specified slot
     Restore(usize),
     /// Repeat greedily (match as much as possible)
@@ -2004,6 +2012,11 @@ fn run_with<S: HaystackInput + ?Sized, T>(
                         state.save(start_slot, ix);
                         state.save(start_slot + 1, usize::MAX);
                     }
+                }
+                Insn::SaveCaptureGroup { group, start } => {
+                    let start = state.get(start);
+                    state.save(group * 2, start);
+                    state.save(group * 2 + 1, ix);
                 }
                 Insn::Restore(slot) => ix = state.get(slot),
                 Insn::RepeatGr {
