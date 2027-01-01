@@ -25,6 +25,7 @@ with the exception that 0.x versions can break between minor versions.
 - Positive lookbehinds of a fixed length are now atomic, like positive lookaheads since 0.20.1: once a lookbehind has matched, a later failure no longer backtracks into it to try another way of matching it. For example `(?<=(a|(.)))\2` no longer matches in `aa`.
 - A capture group in a variable-length lookbehind now reports the text that it has in a match which ends where the lookbehind ends. `(?<=(a|ab))x` on `abx` reported `a` for group 1 instead of `ab`.
 - A lookbehind with a backreference before a `\Z`, like `(a+)(?<=\1\Z)` on `aa\n`, now matches before the trailing newlines. The search for where the lookbehind can start required the end of the text. The experimental seek optimization skipped matches in which something follows a `\Z`, like `a\Z\n` on `a\n`, because its pattern let the `\Z` consume the newlines.
+- The experimental seek optimization no longer takes quadratic time when its candidates are long and fail, like `(a)(?:(?!\1).)*deprecated` on many times `"a" `. Once the candidates span several times the haystack, the remaining start positions are tried one by one, so the backtrack limit holds again.
 
 ## [0.22.0] - 2026-12-21
 ### Added

@@ -2183,3 +2183,25 @@ fn end_text_ignore_trailing_newlines_in_hard_variable_lookbehind() {
     assert_eq!(find(r"(a+)(?<=\1\Z)", "aa"), Some((0, 2)));
     assert_eq!(find(r"(a+)(?<=\1\Z)", "aa\nb"), None);
 }
+
+#[test]
+fn a_seek_whose_candidates_fail_late_finds_the_same() {
+    // Each `a` is a candidate that runs to the end: read from every start anew, this is quadratic.
+    let haystack = format!("{}deprecated a", "\"a\" ".repeat(4000));
+    for pattern in [
+        r"(a)(?:(?!\1).)*deprecated",
+        r"(a)(?:(?!\1).)*deprecate(?!d)",
+        r"(?<=\()[^()]*(?=\))",
+    ] {
+        let find = |seek| {
+            let re = fancy_regex::RegexBuilder::new(pattern)
+                .seek(seek)
+                .build()
+                .unwrap();
+            re.find_iter(&haystack)
+                .map(|m| m.unwrap().range())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(find(true), find(false), "{pattern}");
+    }
+}
