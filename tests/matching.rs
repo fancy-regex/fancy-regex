@@ -188,6 +188,13 @@ fn atomic_group() {
 }
 
 #[test]
+fn possessive_repeats_stay_greedy_under_swap_greed() {
+    assert_no_match(r"(?U)a++a", "aaa");
+    assert_no_match(r"(?U)a*+a", "aaa");
+    assert_match(r"(?U)a+a", "aaa");
+}
+
+#[test]
 fn inline_flags_are_scoped_to_group() {
     assert_match(r"^(a(?i)b)c$", "aBc");
     assert_no_match(r"^(a(?i)b)c$", "aBC");
