@@ -383,12 +383,16 @@ impl<'a> Parser<'a> {
     fn parse_repeat(&self, ix: usize) -> Result<(usize, usize, usize, bool)> {
         // Oniguruma doesn't skip whitespace or comments inside an interval, even
         // with `(?x)`, so `(?x)a{1 ,2}` is literal text there
-        let optional_whitespace = |ix| {
+        let optional_whitespace = |ix| -> Result<usize> {
             if self.flag(FLAG_ONIGURUMA_MODE) {
-                Ok(ix)
-            } else {
-                self.optional_whitespace(ix)
+                return Ok(ix);
             }
+            // Perl and PCRE2 allow spaces and tabs here even without `(?x)`
+            let mut ix = self.optional_whitespace(ix)?;
+            while matches!(self.re.as_bytes().get(ix), Some(b' ' | b'\t')) {
+                ix = self.optional_whitespace(ix + 1)?;
+            }
+            Ok(ix)
         };
         let ix = optional_whitespace(ix + 1)?; // skip opening '{'
         let bytes = self.re.as_bytes();
@@ -4243,6 +4247,16 @@ mod tests {
             }))
         );
         assert_eq!(p("a*?+"), Expr::AtomicGroup(Box::new(lazy(0, usize::MAX))));
+    }
+
+    #[test]
+    fn spaces_inside_interval() {
+        assert_eq!(p("a{ 1 , 2 }"), p("a{1,2}"));
+        assert_eq!(p("a{\t3\t}"), p("a{3}"));
+        assert_eq!(p("a{ ,2 }"), p("a{,2}"));
+        // a newline is not allowed, and neither is a space inside a number
+        assert_eq!(p("a{1,\n2}"), p("a\\{1,\n2\\}"));
+        assert_eq!(p("a{1 0}"), p("a\\{1 0\\}"));
     }
 
     #[test]
