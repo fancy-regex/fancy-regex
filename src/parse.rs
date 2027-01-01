@@ -270,7 +270,6 @@ impl<'a> Parser<'a> {
             if lazy {
                 ix += 1;
             }
-            let greedy = !lazy ^ self.flag(FLAG_SWAP_GREED);
             let mut atomic_group = false;
             if self.flag(FLAG_ONIGURUMA_MODE) {
                 if swapped {
@@ -298,6 +297,13 @@ impl<'a> Parser<'a> {
             if skip {
                 return Ok((ix, child, true));
             } else {
+                // (?U) makes *? greedy and leaves *+ greedy. Without (?U),
+                // the explicitly lazy repeat in *?+ stays lazy.
+                let greedy = if self.flag(FLAG_SWAP_GREED) {
+                    lazy || atomic_group
+                } else {
+                    !lazy
+                };
                 let mut node = Expr::Repeat {
                     child: Box::new(child),
                     lo,
@@ -3707,6 +3713,10 @@ mod tests {
     fn flag_swap_greed() {
         assert_eq!(p("a*"), p("(?U:a*?)"));
         assert_eq!(p("a*?"), p("(?U:a*)"));
+
+        assert_eq!(p("a?+"), p("(?U:a?+)"));
+        assert_eq!(p("a{1,3}+"), p("(?U:a{1,3}+)"));
+        assert_eq!(p("a*+"), p("(?U:a*?+)"));
     }
 
     #[test]
