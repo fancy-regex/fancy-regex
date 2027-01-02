@@ -11,6 +11,7 @@ with the exception that 0.x versions can break between minor versions.
 - Octal code point escapes in Oniguruma mode: `\o{101}` is `A` and `\o{777}` is `\u{1ff}`, including inside a character class. Without Oniguruma mode nothing changes.
 ### Changed
 ### Fixed
+- Spaces and tabs inside an interval, like `a{ 1,2 }`, are now allowed outside `(?x)`, as in Perl and PCRE2. The braces were literal text before. Oniguruma mode is unchanged.
 - When a match goes through more than one `\K`, the last one now always sets the start of the match. `(?:a\K)?b\K(?!c)` on `ab` reported `b` instead of an empty match after it, because of an optimization which didn't expect a `\K` before the one it replaces.
 - Delegated fragments inside the VM (such as `(?<=hello )\w+`, `(?=(a))\1a+`, and `(?>a+)`) now respect `RegexInput::range`'s end bound instead of consuming through the end of the haystack and rejecting valid matches, while lookarounds and hoisted trailing lookaheads still inspect past `range.end`.
 - `Regex::is_match_input` now respects `RegexInput::anchored(true)` for patterns delegated to `regex-automata`, and `RegexSet::find_input` no longer advances past the start position after a false-positive candidate when `RegexInput::anchored(true)` is set.
