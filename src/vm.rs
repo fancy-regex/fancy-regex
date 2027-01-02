@@ -1606,6 +1606,9 @@ pub(crate) fn run_spans<S: HaystackInput + ?Sized>(
     })
 }
 
+/// How many times the haystack may be read by seeking before a search goes on without it.
+const SEEK_REREADS: usize = 8;
+
 /// Run the program with options; `extract` pulls the result out of the final
 /// state before the scratch returns to the pool.
 #[allow(clippy::cognitive_complexity)]
@@ -1632,6 +1635,8 @@ fn run_with<S: HaystackInput + ?Sized, T>(
         println!("pos\tinstruction");
     }
     let mut backtrack_count = 0;
+    // The bytes that the seek's candidates span. They overlap when a candidate is long and fails.
+    let mut seek_read = 0;
     let mut pc = 0;
     let mut ix = pos;
     let mut slash_z_matched = false;
@@ -2405,6 +2410,15 @@ fn run_with<S: HaystackInput + ?Sized, T>(
                         // already confirmed a candidate match starting at this position, there is no
                         // need to verify the seek pattern matches here. We also don't push any backtracking
                         // states and just continue on like a no-op.
+                    } else if seek_read > SEEK_REREADS * haystack.len() {
+                        // The seek reads the same text from each start anew, which is quadratic: try the rest
+                        // of the starts one by one, as without a seek.
+                        let next = if ix < haystack.len() {
+                            ix + advance_one(haystack, ix, prog.bytes_mode)
+                        } else {
+                            haystack.len() + 1
+                        };
+                        state.push(pc, next)?;
                     } else {
                         // TODO: ideally we would be able to use .earliest(true) as an extra optimization
                         //       as we only care about the start of the match, but unfortunately this doesn't
@@ -2413,6 +2427,7 @@ fn run_with<S: HaystackInput + ?Sized, T>(
                         match inner.search(&seek_input) {
                             None => return Ok(None),
                             Some(m) => {
+                                seek_read += m.end() - ix;
                                 // Compute the next position to retry the seek from on backtrack:
                                 // one codepoint past the start of this match (or past the end for
                                 // zero-width matches) so we make progress.
